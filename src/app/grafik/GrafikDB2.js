@@ -71,40 +71,90 @@ export default function GrafikDB2({ selectedOutlets = [], targetYear = '' }) {
           throw new Error("Konfigurasi DB2 (NEXT_PUBLIC_SUPABASE_URL_2) tidak ditemukan di environment production.");
         }
 
-        // 1. Fetch from payments
+        // 1. Fetch from progress_pajak_detail (PRIORITAS UTAMA: usage, tarif, periode_usage)
+        const { data: pajakData, error: pajakError } = await supabase2
+          .from('progress_pajak_detail')
+          .select('outlet, utilitas, no_invoice, usage, tarif, inv_usage, dpp, ppn, periode, periode_usage')
+          .in('outlet', selectedOutlets)
+          .or(`periode.ilike.%${targetYear}%,periode.ilike.%${shortYear}%,periode_usage.ilike.%${targetYear}%,periode_usage.ilike.%${shortYear}%`);
+
+        if (pajakError) throw pajakError;
+
+        // 2. Fetch from payments (untuk fallback jika usage/tarif di pajak kosong, cocokkan via no_invoice → noInv)
         const { data: paymentsData, error: paymentsError } = await supabase2
           .from('payments')
-          .select('outlet, utility, totalNet, totalInv, tarif, usage, periode, status')
+          .select('outlet, utility, totalNet, totalInv, tarif, usage, periode, status, noInv')
           .in('outlet', selectedOutlets)
           .or(`periode.ilike.%${targetYear}%,periode.ilike.%${shortYear}%`);
 
         if (paymentsError) throw paymentsError;
-        
-        const validPayments = (paymentsData || []).filter(row => 
-          row.status !== 'REJECTED' && row.status !== 'VOID'
+
+        const validPayments = (paymentsData || []).filter(row =>
+          row.status !== 'REJECTED' && row.status !== 'VOID' && row.status !== 'CANCELLED'
         );
 
-        // 2. Fetch from progress_pajak_detail
-        const { data: pajakData, error: pajakError } = await supabase2
-          .from('progress_pajak_detail')
-          .select('outlet, utilitas, usage, tarif, inv_usage, dpp, ppn, periode, periode_usage')
-          .in('outlet', selectedOutlets)
-          .or(`periode.ilike.%${targetYear}%,periode.ilike.%${shortYear}%,periode_usage.ilike.%${targetYear}%,periode_usage.ilike.%${shortYear}%`);
-        
-        if (pajakError) throw pajakError;
-        
-        const validPajak = (pajakData || []).map(row => ({
+        // Buat lookup payments berdasarkan noInv untuk fallback
+        const paymentsByInv = {};
+        validPayments.forEach(row => {
+          if (row.noInv) paymentsByInv[row.noInv.trim()] = row;
+        });
+
+        // Buat set noInv yang sudah di-cover oleh progress_pajak_detail
+        // agar tidak double count dari payments
+        const pajakInvSet = new Set();
+
+        const validPajak = (pajakData || []).map(row => {
+          const usagePajak = Number(row.usage) || 0;
+          const tarifPajak = Number(row.tarif) || 0;
+          const noInv = row.no_invoice ? row.no_invoice.trim() : null;
+
+          // Periode: utamakan periode_usage, fallback ke periode
+          const periodeEffektif = (row.periode_usage && String(row.periode_usage).trim() !== '')
+            ? row.periode_usage
+            : row.periode;
+
+          // Total: inv_usage > dpp+ppn
+          let totalInv = (row.inv_usage != null) ? Number(row.inv_usage) : ((Number(row.dpp) || 0) + (Number(row.ppn) || 0));
+
+          // Jika usage & tarif kosong di pajak → fallback ke payments via no_invoice
+          let usage = usagePajak;
+          let tarif = tarifPajak;
+          if (usage === 0 && tarif === 0 && noInv && paymentsByInv[noInv]) {
+            const pRow = paymentsByInv[noInv];
+            usage = Number(pRow.usage) || 0;
+            tarif = Number(pRow.tarif) || 0;
+            if (totalInv === 0) totalInv = Number(pRow.totalInv) || Number(pRow.totalNet) || 0;
+          }
+
+          if (noInv) pajakInvSet.add(noInv);
+
+          return {
+            outlet: row.outlet,
+            utility: row.utilitas,
+            totalInv,
+            totalNet: 0,
+            tarif,
+            usage,
+            periode: periodeEffektif,
+            status: 'PAJAK'
+          };
+        });
+
+        // Payments yang TIDAK di-cover oleh progress_pajak_detail → tetap masuk sebagai fallback
+        const paymentsNotInPajak = validPayments.filter(row =>
+          !row.noInv || !pajakInvSet.has(row.noInv.trim())
+        ).map(row => ({
           outlet: row.outlet,
-          utility: row.utilitas,
-          totalInv: (row.inv_usage != null) ? row.inv_usage : ((Number(row.dpp) || 0) + (Number(row.ppn) || 0)),
+          utility: row.utility,
+          totalInv: Number(row.totalInv) || Number(row.totalNet) || 0,
           totalNet: 0,
-          tarif: row.tarif,
-          usage: row.usage,
-          periode: row.periode_usage || row.periode,
-          status: 'PAJAK' // Dummy status so it's not filtered out
+          tarif: Number(row.tarif) || 0,
+          usage: Number(row.usage) || 0,
+          periode: row.periode,
+          status: row.status
         }));
 
-        const validData = [...validPayments, ...validPajak];
+        const validData = [...validPajak, ...paymentsNotInPajak];
 
         if (isMounted) {
             setRawData(validData);

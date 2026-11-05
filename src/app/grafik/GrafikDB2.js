@@ -93,17 +93,20 @@ export default function GrafikDB2({ selectedOutlets = [], targetYear = '' }) {
           row.status !== 'REJECTED' && row.status !== 'VOID' && row.status !== 'CANCELLED'
         );
 
-        // Lookup payments berdasarkan noInv (semua status, termasuk SPLIT)
+        // Lookup payments berdasarkan noInv (case-insensitive & trimmed)
         const paymentsByInv = {};
-        validPayments.forEach(row => {
-          if (row.noInv) paymentsByInv[row.noInv.trim()] = row;
-        });
-
-        // Lookup khusus payments berstatus SPLIT* via noInv
         const splitPaymentsByInv = {};
         validPayments.forEach(row => {
-          if (row.noInv && row.status && row.status.startsWith('SPLIT')) {
-            splitPaymentsByInv[row.noInv.trim()] = row;
+          if (row.noInv) {
+            const invKey = String(row.noInv).trim().toUpperCase();
+            const utilKey = row.utility ? String(row.utility).trim().toUpperCase() : '';
+            if (utilKey) paymentsByInv[`${invKey}_${utilKey}`] = row;
+            if (!paymentsByInv[invKey]) paymentsByInv[invKey] = row;
+
+            if (row.status && String(row.status).trim().toUpperCase().startsWith('SPLIT')) {
+              if (utilKey) splitPaymentsByInv[`${invKey}_${utilKey}`] = row;
+              if (!splitPaymentsByInv[invKey]) splitPaymentsByInv[invKey] = row;
+            }
           }
         });
 
@@ -111,70 +114,95 @@ export default function GrafikDB2({ selectedOutlets = [], targetYear = '' }) {
         const pajakInvSet = new Set();
 
         // Helper: format angka lokal tanpa desimal, toleran null/0
-        const fmtNum = (v) => (Number(v) || 0).toLocaleString('id-ID');
+        const fmtNum = (v) => {
+          if (v == null || v === '') return '0';
+          const n = Number(v);
+          if (isNaN(n)) return String(v);
+          return n.toLocaleString('id-ID', { maximumFractionDigits: 2 });
+        };
 
         const validPajak = (pajakData || []).map(row => {
-          const noInv = row.no_invoice ? row.no_invoice.trim() : null;
+          const noInv = row.no_invoice ? String(row.no_invoice).trim() : null;
+          const noInvKey = noInv ? noInv.toUpperCase() : null;
+          const utilKey = row.utilitas ? String(row.utilitas).trim().toUpperCase() : '';
 
-          // Periode: utamakan periode_usage, fallback ke periode
+          // Periode: MUTLAK patokan dari tabel progress_pajak_detail!
+          // Prioritas 1: periode_usage
+          // Prioritas 2: periode (jika periode_usage kosong)
           const periodeEffektif = (row.periode_usage && String(row.periode_usage).trim() !== '')
-            ? row.periode_usage
-            : row.periode;
+            ? String(row.periode_usage).trim()
+            : (row.periode ? String(row.periode).trim() : '');
 
-          if (noInv) pajakInvSet.add(noInv);
+          if (noInvKey) pajakInvSet.add(noInvKey);
 
-          // ── ATURAN SPLIT: jika split_inv terisi di pajak ──────────────────────
+          // ── ATURAN SPLIT: jika split_inv terisi di progress_pajak_detail ──
           const pajakSplitInv = Number(row.split_inv);
           if (row.split_inv != null && !isNaN(pajakSplitInv) && pajakSplitInv !== 0) {
-            // Jika split_tarif/split_usage kosong di kedua sisi → null (tabel tampilkan '-')
             const pajakSplitTarif = Number(row.split_tarif) || 0;
             const pajakSplitUsage = Number(row.split_usage) || 0;
 
-            // Cari payments dengan noInv sama dan status SPLIT*
-            const matchSplit = noInv ? splitPaymentsByInv[noInv] : null;
+            // Cari payments dengan noInv sama (dan utility bila cocok) dan status SPLIT*
+            const matchSplit = (noInvKey && utilKey ? splitPaymentsByInv[`${noInvKey}_${utilKey}`] : null)
+              || (noInvKey ? splitPaymentsByInv[noInvKey] : null);
+
+            // Payments HANYA mengambil angka split_inv, split_tarif, split_usage sebagai pembantu
             const pmtSplitInv   = matchSplit ? (Number(matchSplit.split_inv)   || 0) : 0;
             const pmtSplitTarif = matchSplit ? (Number(matchSplit.split_tarif) || 0) : 0;
             const pmtSplitUsage = matchSplit ? (Number(matchSplit.split_usage) || 0) : 0;
 
-            // Gunakan | sebagai pemisah agar tidak ambigu dengan angka ribuan
-            // Jika kedua sisi kosong → null agar tabel tampilkan '-'
-            const tarifDisplay = (pajakSplitTarif === 0 && pmtSplitTarif === 0)
-              ? null
-              : pmtSplitTarif > 0
-                ? `${fmtNum(pajakSplitTarif)}|${fmtNum(pmtSplitTarif)}`
-                : fmtNum(pajakSplitTarif);
-            const usageDisplay = (pajakSplitUsage === 0 && pmtSplitUsage === 0)
-              ? null
-              : pmtSplitUsage > 0
-                ? `${fmtNum(pajakSplitUsage)}|${fmtNum(pmtSplitUsage)}`
-                : fmtNum(pajakSplitUsage);
+            // split_inv: progress_pajak_detail + payments
+            const totalInv = pajakSplitInv + pmtSplitInv;
+
+            // split_tarif: progress_pajak_detail | payments
+            // Jika kedua sisi kosong / 0 → null (tabel tampilkan '-')
+            let tarifDisplay = null;
+            if (pajakSplitTarif > 0 && pmtSplitTarif > 0) {
+              tarifDisplay = `${fmtNum(pajakSplitTarif)} | ${fmtNum(pmtSplitTarif)}`;
+            } else if (pajakSplitTarif > 0) {
+              tarifDisplay = fmtNum(pajakSplitTarif);
+            } else if (pmtSplitTarif > 0) {
+              tarifDisplay = fmtNum(pmtSplitTarif);
+            }
+
+            // split_usage: progress_pajak_detail | payments
+            // Jika kedua sisi kosong / 0 → null (tabel tampilkan '-')
+            let usageDisplay = null;
+            if (pajakSplitUsage > 0 && pmtSplitUsage > 0) {
+              usageDisplay = `${fmtNum(pajakSplitUsage)} | ${fmtNum(pmtSplitUsage)}`;
+            } else if (pajakSplitUsage > 0) {
+              usageDisplay = fmtNum(pajakSplitUsage);
+            } else if (pmtSplitUsage > 0) {
+              usageDisplay = fmtNum(pmtSplitUsage);
+            }
 
             return {
               outlet: row.outlet,
               utility: row.utilitas,
-              totalInv: pajakSplitInv + pmtSplitInv,
+              totalInv,
               totalNet: 0,
               tarif: pajakSplitTarif,
               usage: pajakSplitUsage,
               tarifDisplay,
               usageDisplay,
-              periode: periodeEffektif,
+              periode: periodeEffektif, // MUTLAK dari progress_pajak_detail
               status: 'PAJAK_SPLIT',
               isSplit: true
             };
           }
 
-          // â”€â”€ ATURAN NORMAL (seperti sebelumnya) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+          // ── ATURAN NORMAL (seperti sebelumnya) ──
           let totalInv = (row.inv_usage != null) ? Number(row.inv_usage) : ((Number(row.dpp) || 0) + (Number(row.ppn) || 0));
           let usage = Number(row.usage) || 0;
           let tarif = Number(row.tarif) || 0;
 
           // Fallback ke payments jika usage & tarif kosong
-          if (usage === 0 && tarif === 0 && noInv && paymentsByInv[noInv]) {
-            const pRow = paymentsByInv[noInv];
-            usage = Number(pRow.usage) || 0;
-            tarif = Number(pRow.tarif) || 0;
-            if (totalInv === 0) totalInv = Number(pRow.totalInv) || Number(pRow.totalNet) || 0;
+          if (usage === 0 && tarif === 0 && noInvKey) {
+            const pRow = (utilKey ? paymentsByInv[`${noInvKey}_${utilKey}`] : null) || paymentsByInv[noInvKey];
+            if (pRow) {
+              usage = Number(pRow.usage) || 0;
+              tarif = Number(pRow.tarif) || 0;
+              if (totalInv === 0) totalInv = Number(pRow.totalInv) || Number(pRow.totalNet) || 0;
+            }
           }
 
           return {
@@ -184,15 +212,21 @@ export default function GrafikDB2({ selectedOutlets = [], targetYear = '' }) {
             totalNet: 0,
             tarif,
             usage,
-            periode: periodeEffektif,
+            periode: periodeEffektif, // MUTLAK dari progress_pajak_detail
             status: 'PAJAK'
           };
         });
 
-        // Payments yang TIDAK di-cover oleh progress_pajak_detail â†’ tetap masuk sebagai fallback
-        const paymentsNotInPajak = validPayments.filter(row =>
-          !row.noInv || !pajakInvSet.has(row.noInv.trim())
-        ).map(row => ({
+        // Payments yang TIDAK di-cover oleh progress_pajak_detail → tetap masuk sebagai fallback
+        // PENTING: Jangan masukkan payments yang berstatus SPLIT, karena baris SPLIT di payments
+        // hanya bertindak sebagai pembantu split untuk progress_pajak_detail.
+        const paymentsNotInPajak = validPayments.filter(row => {
+          if (row.status && String(row.status).trim().toUpperCase().startsWith('SPLIT')) {
+            return false;
+          }
+          const invKey = row.noInv ? String(row.noInv).trim().toUpperCase() : null;
+          return !invKey || !pajakInvSet.has(invKey);
+        }).map(row => ({
           outlet: row.outlet,
           utility: row.utility,
           totalInv: Number(row.totalInv) || Number(row.totalNet) || 0,
@@ -202,7 +236,6 @@ export default function GrafikDB2({ selectedOutlets = [], targetYear = '' }) {
           periode: row.periode,
           status: row.status
         }));
-
         const validData = [...validPajak, ...paymentsNotInPajak];
 
         if (isMounted) {
@@ -280,15 +313,29 @@ export default function GrafikDB2({ selectedOutlets = [], targetYear = '' }) {
       const nominalTarif = Number(row.tarif) || 0;
       
       let monthIdx = -1;
-      const str = String(row.periode || "").toUpperCase();
+      const str = String(row.periode || "").toUpperCase().trim();
 
       if (str.includes('-') && /^\d{4}-\d{2}$/.test(str.substring(0,7))) {
         monthIdx = parseInt(str.split('-')[1], 10) - 1; 
       } else {
-        const monthNamesID = ["JAN", "FEB", "MAR", "APR", "MEI", "JUN", "JUL", "AGU", "SEP", "OKT", "NOV", "DES"];
-        for (let i = 0; i < 12; i++) {
-          if (str.includes(monthNamesID[i])) {
-            monthIdx = i;
+        const monthMap = {
+          'JANUARY': 0, 'JANUARI': 0, 'JAN': 0,
+          'FEBRUARY': 1, 'FEBRUARI': 1, 'FEB': 1,
+          'MARCH': 2, 'MARET': 2, 'MAR': 2,
+          'APRIL': 3, 'APR': 3,
+          'MAY': 4, 'MEI': 4,
+          'JUNE': 5, 'JUNI': 5, 'JUN': 5,
+          'JULY': 6, 'JULI': 6, 'JUL': 6,
+          'AUGUST': 7, 'AGUSTUS': 7, 'AUGUSTUS': 7, 'AUG': 7, 'AGU': 7,
+          'SEPTEMBER': 8, 'SEP': 8,
+          'OCTOBER': 9, 'OKTOBER': 9, 'OCT': 9, 'OKT': 9,
+          'NOVEMBER': 10, 'NOV': 10,
+          'DECEMBER': 11, 'DESEMBER': 11, 'DEC': 11, 'DES': 11,
+        };
+        const sortedKeys = Object.keys(monthMap).sort((a, b) => b.length - a.length);
+        for (const key of sortedKeys) {
+          if (str.includes(key)) {
+            monthIdx = monthMap[key];
             break;
           }
         }
@@ -302,16 +349,16 @@ export default function GrafikDB2({ selectedOutlets = [], targetYear = '' }) {
         // We'll just take max for now to avoid summing rates.
         aggregated[monthIdx][`${util}_tarif`] = Math.max(aggregated[monthIdx][`${util}_tarif`], nominalTarif);
 
-        // Untuk baris SPLIT: simpan string display "pajak,payments" untuk tabel
+        // Untuk baris SPLIT: simpan string display "pajak|payments" untuk tabel
         if (row.isSplit) {
           const prevU = aggregated[monthIdx][`${util}_usage_display`];
           aggregated[monthIdx][`${util}_usage_display`] = prevU
-            ? prevU + ',' + row.usageDisplay
+            ? prevU + ' | ' + row.usageDisplay
             : row.usageDisplay;
 
           const prevT = aggregated[monthIdx][`${util}_tarif_display`];
           aggregated[monthIdx][`${util}_tarif_display`] = prevT
-            ? prevT + ',' + row.tarifDisplay
+            ? prevT + ' | ' + row.tarifDisplay
             : row.tarifDisplay;
         }
 
@@ -381,9 +428,14 @@ export default function GrafikDB2({ selectedOutlets = [], targetYear = '' }) {
              const util = parts.slice(0, -1).join('_');
              const metric = parts[parts.length - 1];
              
-             let formattedVal = entry.value;
-             if (metric === 'total' || metric === 'tarif') formattedVal = formatCurrency(entry.value);
-             else if (metric === 'usage') formattedVal = formatNumber(entry.value);
+             const monthData = entry.payload;
+             const dispVal = monthData ? monthData[`${util}_${metric}_display`] : null;
+
+             let formattedVal = dispVal;
+             if (!formattedVal) {
+               if (metric === 'total' || metric === 'tarif') formattedVal = formatCurrency(entry.value);
+               else if (metric === 'usage') formattedVal = formatNumber(entry.value);
+             }
 
              return (
                <div key={index} className="flex items-center gap-2 my-1">
@@ -581,6 +633,7 @@ export default function GrafikDB2({ selectedOutlets = [], targetYear = '' }) {
                             </div>
                            </td>
                         )}
+                        <td className="px-2 py-1.5 font-semibold text-slate-600 border-r border-slate-100">Tarif</td>
                         {monthLabels.map((_, i) => {
                           const val = chartData[i][`${util}_tarif`];
                           const dispVal = chartData[i][`${util}_tarif_display`];

@@ -2,9 +2,14 @@
 
 import { useState } from 'react';
 import * as XLSX from 'xlsx';
+import Papa from 'papaparse';
 import { supabase } from '@/lib/supabase';
-import { processRawData } from '@/utils/parser';
+import { processRawData, extractRowsFromMatrix, deduplicateUtilityRows } from '@/utils/parser';
 import { UploadCloud, AlertCircle, CheckCircle2, ChevronRight, ToggleLeft, ToggleRight } from 'lucide-react';
+
+const OUTLET_CHUNK_SIZE = 40;
+const DB_BATCH_SIZE = 500;
+const yieldToMain = () => new Promise(resolve => setTimeout(resolve, 0));
 
 export default function UploadPage() {
   const [files, setFiles] = useState([]);
@@ -13,108 +18,83 @@ export default function UploadPage() {
   const [uploadMonth, setUploadMonth] = useState('');
   const [isBulk, setIsBulk] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [progressText, setProgressText] = useState('');
   const [message, setMessage] = useState(null);
   const [debugInfo, setDebugInfo] = useState('');
   
-  const parseFile = (file) => {
+  const parseCsvOrTextFile = (file) => {
     return new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = (evt) => {
-        try {
-          const bstr = evt.target.result;
-          const wb = XLSX.read(bstr, { type: 'binary', cellDates: true });
-          const wsname = wb.SheetNames[0];
-          const ws = wb.Sheets[wsname];
-          
-          const rawData = XLSX.utils.sheet_to_json(ws, { header: 1 });
-          let headerRowIndex = -1;
-          for (let i = 0; i < Math.min(30, rawData.length); i++) {
-            const row = rawData[i];
-            if (row && Array.isArray(row)) {
-              const rowStr = row.join(' ').toLowerCase();
-              if (rowStr.includes('journal') || rowStr.includes('trx date')) {
-                headerRowIndex = i;
-                break;
-              }
-            }
-          }
-          
-          if (headerRowIndex !== -1) {
-            const dataRows = rawData.slice(headerRowIndex + 1);
-            let lastJournal = '';
-            let lastDate = '';
-            
-            const formattedJson = dataRows.map(rowArray => {
-              if (rowArray[0]) lastJournal = rowArray[0];
-              if (rowArray[2]) lastDate = rowArray[2];
-              return {
-                'journal entry': lastJournal,
-                'series': rowArray[1],
-                'trx date': lastDate,
-                'account number': rowArray[3],
-                'account description': rowArray[4],
-                'debit amount': rowArray[5],
-                'credit amount': rowArray[6],
-                'reference': rowArray[7],
-                'originating document number': rowArray[8],
-                'cabang': rowArray[9]
-              };
+      Papa.parse(file, {
+        skipEmptyLines: true,
+        delimitersToGuess: [',', '\t', ';', '|'],
+        complete: (results) => {
+          const matrix = results?.data || [];
+          const extracted = extractRowsFromMatrix(matrix);
+          if (extracted.rows.length > 0) {
+            resolve({
+              file: file.name,
+              data: extracted.rows,
+              info: `CSV/Text (header baris ${extracted.headerRowIndex + 1}, ${extracted.rows.length} baris)`,
+              error: null
             });
-            
-            const validData = formattedJson.filter(row => row['journal entry'] && row['trx date']);
-            if (validData.length > 0) return resolve({ file: file.name, data: validData, error: null });
+          } else {
+            resolve({
+              file: file.name,
+              data: [],
+              info: '',
+              error: 'Header/kolom valid (Journal Entry, TRX Date, Account Number) tidak ditemukan.'
+            });
           }
-        } catch (err) {
-          console.warn('XLSX parse failed for', file.name, 'trying text fallback...', err);
+        },
+        error: (err) => {
+          resolve({ file: file.name, data: [], info: '', error: err?.message || 'Gagal membaca file teks/CSV.' });
         }
-        
-        // Text fallback
-        const textReader = new FileReader();
-        textReader.onload = (textEvt) => {
-          const text = textEvt.target.result;
-          const lines = text.split('\n');
-          let headerRowIdx = -1;
-          let delimiter = '\t';
-          for (let i = 0; i < Math.min(30, lines.length); i++) {
-            const lineLower = lines[i].toLowerCase();
-            if (lineLower.includes('journal') || lineLower.includes('trx date')) {
-              headerRowIdx = i;
-              if (lines[i].includes(',')) delimiter = ',';
-              break;
-            }
-          }
-          
-          if (headerRowIdx !== -1) {
-            const fallbackData = [];
-            let lastJournalText = '';
-            let lastDateText = '';
-            for (let i = headerRowIdx + 1; i < lines.length; i++) {
-              if (!lines[i].trim()) continue;
-              const values = lines[i].split(delimiter).map(v => v.replace(/["\r]/g, '').trim());
-              if (values[0]) lastJournalText = values[0];
-              if (values[2]) lastDateText = values[2];
-              fallbackData.push({
-                'journal entry': lastJournalText,
-                'series': values[1],
-                'trx date': lastDateText,
-                'account number': values[3],
-                'account description': values[4],
-                'debit amount': values[5],
-                'credit amount': values[6],
-                'reference': values[7],
-                'originating document number': values[8],
-                'cabang': values[9]
-              });
-            }
-            const validData = fallbackData.filter(row => row['journal entry'] && row['trx date']);
-            if (validData.length > 0) return resolve({ file: file.name, data: validData, error: null });
-          }
-          resolve({ file: file.name, data: [], error: 'No valid header or rows found.' });
-        };
-        textReader.readAsText(file);
-      };
-      reader.readAsBinaryString(file);
+      });
     });
+  };
+
+  const parseFile = async (file) => {
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    if (ext === 'csv' || ext === 'tsv' || ext === 'txt') {
+      return parseCsvOrTextFile(file);
+    }
+
+    try {
+      const arrayBuffer = await file.arrayBuffer();
+      const wb = XLSX.read(new Uint8Array(arrayBuffer), {
+        type: 'array',
+        cellDates: true,
+        dense: true,
+      });
+
+      let fileRows = [];
+      const sheetLogs = [];
+
+      for (const wsname of wb.SheetNames) {
+        const ws = wb.Sheets[wsname];
+        if (!ws) continue;
+        const rawData = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+        const extracted = extractRowsFromMatrix(rawData);
+        if (extracted.rows.length > 0) {
+          fileRows.push(...extracted.rows);
+          sheetLogs.push(`${wsname} (header baris ${extracted.headerRowIndex + 1}: ${extracted.rows.length} baris)`);
+        }
+      }
+
+      if (fileRows.length > 0) {
+        return {
+          file: file.name,
+          data: fileRows,
+          info: `Excel [${sheetLogs.join(', ')}]`,
+          error: null
+        };
+      }
+    } catch (err) {
+      console.warn('XLSX parse failed for', file.name, 'trying CSV/text fallback...', err);
+    }
+
+    // Fallback for text/TSV/HTML-like files saved with .xls extension
+    return parseCsvOrTextFile(file);
   };
 
   const handleFileUpload = async (e) => {
@@ -127,29 +107,36 @@ export default function UploadPage() {
     setParsedData([]);
     setMessage(null);
     setDebugInfo('');
+    setProgressText(`Menyiapkan ${selectedFiles.length} file...`);
     
     let allData = [];
-    let allDebug = '';
+    let fileLogs = [];
     let successCount = 0;
     
-    for (const file of selectedFiles) {
+    for (let i = 0; i < selectedFiles.length; i++) {
+      const file = selectedFiles[i];
+      setProgressText(`Membaca file ${i + 1}/${selectedFiles.length}: ${file.name}...`);
+      await yieldToMain();
+
       const result = await parseFile(file);
       if (result.data.length > 0) {
-        allData = [...allData, ...result.data];
+        allData.push(...result.data);
         successCount++;
+        fileLogs.push(`[OK] ${result.file} -> ${result.info}`);
       } else {
-        allDebug += `\n[${result.file}] Failed: ${result.error}`;
+        fileLogs.push(`[GAGAL] ${result.file} -> ${result.error}`);
       }
     }
     
     setData(allData);
-    setDebugInfo(allDebug);
+    setDebugInfo(fileLogs.join('\n'));
+    setProgressText('');
     setIsLoading(false);
     
     if (successCount === 0) {
       setMessage({ type: 'error', text: 'Tidak ada data valid yang berhasil dibaca dari file yang dipilih.' });
     } else {
-      setMessage({ type: 'success', text: `Berhasil membaca data mentah dari ${successCount}/${selectedFiles.length} file. Total ${allData.length} baris.` });
+      setMessage({ type: 'success', text: `Berhasil membaca data mentah dari ${successCount}/${selectedFiles.length} file. Total ${allData.length.toLocaleString('id-ID')} baris.` });
     }
   };
   
@@ -173,30 +160,37 @@ export default function UploadPage() {
     });
     
     setParsedData(result);
-    setMessage({ type: 'success', text: `Berhasil memproses ${result.length} baris data valid utilitas.` });
+    setMessage({ type: 'success', text: `Berhasil memproses ${result.length.toLocaleString('id-ID')} baris data valid utilitas (siap upload tanpa duplikat).` });
   };
   
   const handleUploadToDB = async () => {
     if (parsedData.length === 0) return;
     setIsLoading(true);
     setMessage(null);
+    setProgressText('Menyiapkan data upload...');
     
+    let currentStep = 'Inisialisasi';
     try {
       // Helper function to chunk large arrays
       const chunkArray = (arr, size) => Array.from({ length: Math.ceil(arr.length / size) }, (v, i) => arr.slice(i * size, i * size + size));
 
+      // 0. Ensure zero conflict-key duplicates before calculating audit logs or chunking
+      const { uniqueRows: uploadRows, duplicateCount } = deduplicateUtilityRows(parsedData);
+
       // 1. Unique months and outlets in the uploaded file
-      const uniqueMonths = [...new Set(parsedData.map(r => r.upload_month))];
-      const uniqueOutlets = [...new Set(parsedData.map(r => r.outlet_code))];
-      const outletChunks = chunkArray(uniqueOutlets, 40); // 40 items per request to avoid URL too long
+      const uniqueMonths = [...new Set(uploadRows.map(r => r.upload_month))];
+      const uniqueOutlets = [...new Set(uploadRows.map(r => r.outlet_code))];
+      const outletChunks = chunkArray(uniqueOutlets, OUTLET_CHUNK_SIZE);
       
       // 2. Fetch Master Group mapping for the uploaded outlets FIRST so we can use it
+      currentStep = 'Mengambil Master Group Outlet';
       const outletMapping = [];
-      for (const chunk of outletChunks) {
+      for (let i = 0; i < outletChunks.length; i++) {
+        setProgressText(`${currentStep} (chunk ${i + 1}/${outletChunks.length})...`);
         const { data, error: mapErr } = await supabase
           .from('a_master_outlet')
           .select('outlet_code, custom_groups')
-          .in('outlet_code', chunk);
+          .in('outlet_code', outletChunks[i]);
         if (mapErr) throw mapErr;
         outletMapping.push(...(data || []));
       }
@@ -212,16 +206,26 @@ export default function UploadPage() {
         outletGroupMap[row.outlet_code] = g;
       });
 
-      // 3. Fetch OLD raw data for these months and outlets, then group them
+      // 3. Fetch OLD raw data (paginated per chunk to avoid 1000-row limit)
+      currentStep = 'Mengambil data lama untuk Audit Log';
       const oldData = [];
-      for (const chunk of outletChunks) {
-        const { data, error: oldErr } = await supabase
-          .from('a_utilities_raw')
-          .select('upload_month, outlet_code, category, debit_amount')
-          .in('upload_month', uniqueMonths)
-          .in('outlet_code', chunk);
-        if (oldErr) throw oldErr;
-        oldData.push(...(data || []));
+      for (let i = 0; i < outletChunks.length; i++) {
+        setProgressText(`${currentStep} (outlet chunk ${i + 1}/${outletChunks.length})...`);
+        let from = 0;
+        const pageSize = 1000;
+        while (true) {
+          const { data, error: oldErr } = await supabase
+            .from('a_utilities_raw')
+            .select('upload_month, outlet_code, category, debit_amount')
+            .in('upload_month', uniqueMonths)
+            .in('outlet_code', outletChunks[i])
+            .range(from, from + pageSize - 1);
+          if (oldErr) throw oldErr;
+          const batch = data || [];
+          oldData.push(...batch);
+          if (batch.length < pageSize) break;
+          from += pageSize;
+        }
       }
       
       const oldGrouped = {};
@@ -232,9 +236,9 @@ export default function UploadPage() {
         oldGrouped[key] += row.debit_amount || 0;
       });
       
-      // 4. Calculate NEW summary data
+      // 4. Calculate NEW summary data (from deduplicated uploadRows)
       const newGrouped = {};
-      parsedData.forEach(row => {
+      uploadRows.forEach(row => {
         const groupName = outletGroupMap[row.outlet_code] || 'UNKNOWN';
         const key = `${row.upload_month}_${groupName}_${row.category}`;
         if (!newGrouped[key]) newGrouped[key] = 0;
@@ -261,42 +265,54 @@ export default function UploadPage() {
         }
       }
       
-      // 6. Delete old data (chunked)
-      for (const month of uniqueMonths) {
-        const outletsInMonth = [...new Set(parsedData.filter(r => r.upload_month === month).map(r => r.outlet_code))];
-        const monthOutletChunks = chunkArray(outletsInMonth, 40);
+      // 6. Delete old data (chunked by month & outlets)
+      currentStep = 'Menghapus data lama';
+      for (let mIdx = 0; mIdx < uniqueMonths.length; mIdx++) {
+        const month = uniqueMonths[mIdx];
+        const outletsInMonth = [...new Set(uploadRows.filter(r => r.upload_month === month).map(r => r.outlet_code))];
+        const monthOutletChunks = chunkArray(outletsInMonth, OUTLET_CHUNK_SIZE);
         
-        for (const chunk of monthOutletChunks) {
+        for (let cIdx = 0; cIdx < monthOutletChunks.length; cIdx++) {
+          setProgressText(`${currentStep} bulan ${month} (${cIdx + 1}/${monthOutletChunks.length})...`);
           const { error: delErr } = await supabase
             .from('a_utilities_raw')
             .delete()
             .eq('upload_month', month)
-            .in('outlet_code', chunk);
+            .in('outlet_code', monthOutletChunks[cIdx]);
           if (delErr) throw delErr;
         }
       }
       
-      // 7. Insert New Data (chunked upsert to prevent payload too large or unique constraint errors)
-      const dataChunks = chunkArray(parsedData, 500);
-      for (const chunk of dataChunks) {
+      // 7. Upsert deduplicated data in clear 500-row chunks
+      currentStep = 'Upload data baru ke DB';
+      const dataChunks = chunkArray(uploadRows, DB_BATCH_SIZE);
+      let uploadedCount = 0;
+      for (let i = 0; i < dataChunks.length; i++) {
+        const chunk = dataChunks[i];
+        currentStep = `Upload data baru (batch ${i + 1}/${dataChunks.length})`;
+        setProgressText(`${currentStep} - ${uploadedCount.toLocaleString('id-ID')}/${uploadRows.length.toLocaleString('id-ID')} baris...`);
         const { error: insErr } = await supabase
           .from('a_utilities_raw')
           .upsert(chunk, { onConflict: 'journal_entry, trx_date, account_number, debit_amount, credit_amount' });
         if (insErr) throw insErr;
+        uploadedCount += chunk.length;
       }
       
       // 8. Save Audit Logs (chunked)
       if (auditLogs.length > 0) {
-        const auditChunks = chunkArray(auditLogs, 500);
-        for (const chunk of auditChunks) {
+        currentStep = 'Menyimpan Audit Log';
+        const auditChunks = chunkArray(auditLogs, DB_BATCH_SIZE);
+        for (let i = 0; i < auditChunks.length; i++) {
+          setProgressText(`${currentStep} (batch ${i + 1}/${auditChunks.length})...`);
           const { error: auditErr } = await supabase
             .from('a_utilities_audit_log')
-            .insert(chunk);
+            .insert(auditChunks[i]);
           if (auditErr) console.warn("Failed to save audit logs:", auditErr);
         }
       }
       
-      setMessage({ type: 'success', text: `Upload & Replace berhasil! ${auditLogs.length} jejak perubahan dicatat ke Riwayat Revisi.` });
+      const dupInfo = duplicateCount > 0 ? ` (${duplicateCount} duplikat dilewati)` : '';
+      setMessage({ type: 'success', text: `Upload & Replace berhasil (${uploadRows.length.toLocaleString('id-ID')} baris dalam ${dataChunks.length} batch${dupInfo})! ${auditLogs.length} jejak perubahan dicatat ke Riwayat Revisi.` });
       setParsedData([]);
       setFiles([]);
       const fileInput = document.getElementById('file-upload-input');
@@ -315,8 +331,9 @@ export default function UploadPage() {
         errMsg = String(error);
       }
       
-      setMessage({ type: 'error', text: 'Gagal mengupload data: ' + errMsg + '. Pastikan file tidak terlalu besar atau coba mode Bulk.' });
+      setMessage({ type: 'error', text: `Gagal pada tahap [${currentStep}]: ${errMsg}` });
     } finally {
+      setProgressText('');
       setIsLoading(false);
     }
   };
@@ -357,7 +374,7 @@ export default function UploadPage() {
           <input 
             id="file-upload-input"
             type="file" 
-            accept=".xlsx, .csv" 
+            accept=".xlsx, .xls, .xlsm, .xlsb, .csv, .tsv" 
             multiple
             onChange={handleFileUpload}
             className="block w-full max-w-xs text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
@@ -377,6 +394,13 @@ export default function UploadPage() {
           </button>
         </div>
       </div>
+
+      {progressText && (
+        <div className="p-4 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 flex items-center gap-3 text-sm font-medium">
+          <span className="inline-block w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+          <span>{progressText}</span>
+        </div>
+      )}
       
       {message && (
         <div className={`p-4 rounded-xl flex flex-col gap-2 ${message.type === 'error' ? 'bg-red-50 text-red-700 border border-red-200' : 'bg-green-50 text-green-700 border border-green-200'}`}>

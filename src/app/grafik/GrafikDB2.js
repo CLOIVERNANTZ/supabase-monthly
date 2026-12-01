@@ -3,7 +3,7 @@ import { supabase2 } from '@/lib/supabase2';
 import { 
   ComposedChart, Bar, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer 
 } from 'recharts';
-import { TrendingUp, Activity, Maximize2 } from 'lucide-react';
+import { TrendingUp, Activity, Download, Building2 } from 'lucide-react';
 
 const generateSearchPeriods = (targetYear) => {
   if (!targetYear) return [];
@@ -34,7 +34,11 @@ const getUtilColor = (util, index) => {
   return KNOWN_COLORS[util] || DEFAULT_COLORS[index % DEFAULT_COLORS.length];
 };
 
-export default function GrafikDB2({ selectedOutlets = [], targetYear = '' }) {
+export default function GrafikDB2({ selectedOutlets = [], outletLabel = '', targetYear = '' }) {
+  const db2Name = selectedOutlets.filter(Boolean).join(', ');
+  const displayOutletName = outletLabel
+    ? (db2Name && db2Name !== outletLabel ? `${outletLabel} (${db2Name})` : outletLabel)
+    : (db2Name || '-');
   const [rawData, setRawData] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -412,6 +416,313 @@ export default function GrafikDB2({ selectedOutlets = [], targetYear = '' }) {
     return (val || 0).toLocaleString('id-ID');
   };
 
+  const handleExportPNG = () => {
+    if (!selectedUtils.length || !selectedMetrics.length) return;
+
+    const metricConfig = [
+      { key: 'total', label: 'Total (Rp)', color: '#334155' },
+      { key: 'usage', label: 'Usage', color: '#059669' },
+      { key: 'tarif', label: 'Tarif', color: '#d97706' },
+    ].filter(m => selectedMetrics.includes(m.key));
+
+    if (metricConfig.length === 0) return;
+
+    // Build table rows data
+    const rowsToDraw = [];
+    selectedUtils.forEach((util, uIdx) => {
+      const utilColor = getUtilColor(util, uIdx);
+      metricConfig.forEach((mCfg, mIdx) => {
+        const cells = monthLabels.map((_, i) => {
+          const val = chartData[i][`${util}_${mCfg.key}`];
+          const dispVal = mCfg.key === 'total' ? null : chartData[i][`${util}_${mCfg.key}_display`];
+          if (dispVal) return String(dispVal);
+          return val > 0 ? formatNumber(val) : '-';
+        });
+        rowsToDraw.push({
+          util,
+          utilColor,
+          isFirstMetricOfUtil: mIdx === 0,
+          isLastMetricOfUtil: mIdx === metricConfig.length - 1,
+          metricSpan: metricConfig.length,
+          metricLabel: mCfg.label,
+          textColor: mCfg.color,
+          cells,
+        });
+      });
+    });
+
+    // Measure text widths using an offscreen canvas so columns fit cleanly in landscape
+    const measureCanvas = document.createElement('canvas');
+    const mCtx = measureCanvas.getContext('2d');
+    const fontRegular = '500 12px "Segoe UI", Inter, system-ui, -apple-system, sans-serif';
+    const fontBold = '700 12px "Segoe UI", Inter, system-ui, -apple-system, sans-serif';
+
+    mCtx.font = fontBold;
+    const utilColW = Math.max(
+      136,
+      ...selectedUtils.map(u => Math.ceil(mCtx.measureText(u).width) + 42)
+    );
+    const metricColW = 96;
+
+    mCtx.font = fontRegular;
+    const rawMonthWidths = monthLabels.map((mLabel, colIdx) => {
+      let maxW = mCtx.measureText(mLabel.toUpperCase()).width;
+      rowsToDraw.forEach(r => {
+        const w = mCtx.measureText(r.cells[colIdx]).width;
+        if (w > maxW) maxW = w;
+      });
+      return Math.max(92, Math.ceil(maxW) + 22);
+    });
+
+    // Ensure a clean landscape minimum width (~1480px inner table) by distributing extra space evenly
+    const padX = 36;
+    const padY = 32;
+    const minTableW = 1420;
+    const sumMonthW = rawMonthWidths.reduce((a, b) => a + b, 0);
+    const currentTableW = utilColW + metricColW + sumMonthW;
+    const extraPerMonth = currentTableW < minTableW
+      ? Math.ceil((minTableW - currentTableW) / 12)
+      : 0;
+    const monthColWidths = rawMonthWidths.map(w => w + extraPerMonth);
+
+    const tableW = utilColW + metricColW + monthColWidths.reduce((a, b) => a + b, 0);
+    const headerBlockH = 74;
+    const tableHeadH = 38;
+    const rowH = 30;
+    const tableBodyH = rowsToDraw.length * rowH;
+    const summaryGap = 20;
+    const summaryH = 80;
+
+    const width = tableW + padX * 2;
+    const height = padY * 2 + headerBlockH + tableHeadH + tableBodyH + summaryGap + summaryH;
+
+    const dpr = 2; // High-res Retina PNG
+    const canvas = document.createElement('canvas');
+    canvas.width = width * dpr;
+    canvas.height = height * dpr;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+
+    // Background
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+
+    // Top Header Bar (Outlet Name + Year + Timestamp)
+    ctx.fillStyle = '#2563eb';
+    ctx.fillRect(padX, padY + 4, 6, 44);
+
+    ctx.fillStyle = '#0f172a';
+    ctx.font = '800 24px "Segoe UI", Inter, system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(`OUTLET: ${displayOutletName}`, padX + 18, padY + 2);
+
+    ctx.fillStyle = '#64748b';
+    ctx.font = '600 13px "Segoe UI", Inter, system-ui, -apple-system, sans-serif';
+    ctx.fillText(
+      `Laporan Utilitas DB2  •  Tahun ${targetYear || '-'}  •  Utilitas: ${selectedUtils.join(', ')}`,
+      padX + 18,
+      padY + 34
+    );
+
+    const printedAt = new Date().toLocaleDateString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '500 12px "Segoe UI", Inter, system-ui, -apple-system, sans-serif';
+    ctx.fillText(`Dicetak: ${printedAt}`, width - padX, padY + 8);
+
+    // Divider line under header
+    const tableTop = padY + headerBlockH;
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(padX, tableTop - 12);
+    ctx.lineTo(width - padX, tableTop - 12);
+    ctx.stroke();
+
+    // Table Outer Box
+    const totalTableH = tableHeadH + tableBodyH;
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(padX, tableTop, tableW, totalTableH);
+
+    // Table Header Background
+    ctx.fillStyle = '#f1f5f9';
+    ctx.fillRect(padX, tableTop, tableW, tableHeadH);
+
+    // Draw Table Header Texts & Column Separators
+    ctx.fillStyle = '#475569';
+    ctx.font = '700 11px "Segoe UI", Inter, system-ui, -apple-system, sans-serif';
+    ctx.textBaseline = 'middle';
+
+    ctx.textAlign = 'left';
+    ctx.fillText('UTILITAS', padX + 14, tableTop + tableHeadH / 2);
+    ctx.fillText('METRIK', padX + utilColW + 12, tableTop + tableHeadH / 2);
+
+    let xCursor = padX + utilColW + metricColW;
+    monthLabels.forEach((mLabel, idx) => {
+      const colW = monthColWidths[idx];
+      // Vertical divider
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.beginPath();
+      ctx.moveTo(xCursor, tableTop);
+      ctx.lineTo(xCursor, tableTop + totalTableH);
+      ctx.stroke();
+
+      ctx.fillStyle = '#475569';
+      ctx.textAlign = 'right';
+      ctx.fillText(mLabel.toUpperCase(), xCursor + colW - 10, tableTop + tableHeadH / 2);
+      xCursor += colW;
+    });
+
+    // Vertical dividers for Utilitas and Metrik columns
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.beginPath();
+    ctx.moveTo(padX + utilColW, tableTop);
+    ctx.lineTo(padX + utilColW, tableTop + totalTableH);
+    ctx.moveTo(padX + utilColW + metricColW, tableTop);
+    ctx.lineTo(padX + utilColW + metricColW, tableTop + totalTableH);
+    ctx.stroke();
+
+    // Header bottom line
+    ctx.beginPath();
+    ctx.moveTo(padX, tableTop + tableHeadH);
+    ctx.lineTo(padX + tableW, tableTop + tableHeadH);
+    ctx.stroke();
+
+    // Table Body Rows
+    rowsToDraw.forEach((r, rowIdx) => {
+      const y = tableTop + tableHeadH + rowIdx * rowH;
+
+      // Subtle alternating band per metric row
+      if (rowIdx % 2 === 1) {
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(padX + utilColW, y, tableW - utilColW, rowH);
+      }
+
+      // Left merged Utilitas cell background & label (drawn once per utility group)
+      if (r.isFirstMetricOfUtil) {
+        const groupH = r.metricSpan * rowH;
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(padX + 1, y + 1, utilColW - 2, groupH - 2);
+
+        const midY = y + groupH / 2;
+        ctx.fillStyle = r.utilColor;
+        ctx.beginPath();
+        ctx.arc(padX + 16, midY, 4, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#1e293b';
+        ctx.font = fontBold;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(r.util, padX + 26, midY);
+      }
+
+      // Metric label
+      ctx.fillStyle = '#475569';
+      ctx.font = '600 11px "Segoe UI", Inter, system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(r.metricLabel, padX + utilColW + 12, y + rowH / 2);
+
+      // Month values (right aligned, fixed tabular feel)
+      let cx = padX + utilColW + metricColW;
+      ctx.font = fontRegular;
+      r.cells.forEach((cellVal, cIdx) => {
+        const colW = monthColWidths[cIdx];
+        ctx.fillStyle = cellVal === '-' ? '#94a3b8' : r.textColor;
+        ctx.textAlign = 'right';
+        ctx.fillText(cellVal, cx + colW - 10, y + rowH / 2);
+        cx += colW;
+      });
+
+      // Row horizontal divider
+      if (rowIdx < rowsToDraw.length - 1) {
+        ctx.strokeStyle = r.isLastMetricOfUtil ? '#cbd5e1' : '#f1f5f9';
+        ctx.beginPath();
+        ctx.moveTo(r.isLastMetricOfUtil ? padX : padX + utilColW, y + rowH);
+        ctx.lineTo(padX + tableW, y + rowH);
+        ctx.stroke();
+      }
+    });
+
+    // Summary Footer Cards
+    const sumTop = tableTop + totalTableH + summaryGap;
+    const cardGap = 16;
+    const cardW = (tableW - cardGap * 2) / 3;
+    const cards = [
+      {
+        title: 'TOTAL TAGIHAN (YTD)',
+        value: formatCurrency(summary.ytd),
+        sub: `Total pengeluaran tahun ${targetYear || '-'}`,
+        bg: '#f8fafc',
+        border: '#e2e8f0',
+        titleColor: '#64748b',
+        valColor: '#0f172a',
+      },
+      {
+        title: 'RATA-RATA BULANAN',
+        value: formatCurrency(summary.avg),
+        sub: `Rata-rata dari ${summary.activeMonths} bulan aktif`,
+        bg: '#f8fafc',
+        border: '#e2e8f0',
+        titleColor: '#64748b',
+        valColor: '#0f172a',
+      },
+      {
+        title: 'BULAN TERTINGGI',
+        value: `${summary.highestMonth}  (${formatCurrency(summary.highestValue)})`,
+        sub: 'Tagihan bulanan tertinggi',
+        bg: '#fef2f2',
+        border: '#fecaca',
+        titleColor: '#ef4444',
+        valColor: '#dc2626',
+      },
+    ];
+
+    cards.forEach((c, idx) => {
+      const cx = padX + idx * (cardW + cardGap);
+      ctx.fillStyle = c.bg;
+      ctx.fillRect(cx, sumTop, cardW, summaryH);
+      ctx.strokeStyle = c.border;
+      ctx.strokeRect(cx, sumTop, cardW, summaryH);
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = c.titleColor;
+      ctx.font = '700 10px "Segoe UI", Inter, system-ui, -apple-system, sans-serif';
+      ctx.fillText(c.title, cx + 16, sumTop + 14);
+
+      ctx.fillStyle = c.valColor;
+      ctx.font = '800 18px "Segoe UI", Inter, system-ui, -apple-system, sans-serif';
+      ctx.fillText(c.value, cx + 16, sumTop + 32);
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 11px "Segoe UI", Inter, system-ui, -apple-system, sans-serif';
+      ctx.fillText(c.sub, cx + 16, sumTop + 58);
+    });
+
+    // Trigger PNG Download
+    const safeOutlet = displayOutletName.replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const fileName = `DB2_${safeOutlet}_${targetYear || 'ALL'}.png`;
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 'image/png');
+  };
+
   // Extract visible known utils vs "Lainnya"
   const otherUtils = availableUtils.filter(u => !MAIN_UTILS.includes(u));
   // Render main utils explicitly so they always appear as checkboxes
@@ -458,7 +769,7 @@ export default function GrafikDB2({ selectedOutlets = [], targetYear = '' }) {
     <div className="w-full mt-8 p-6 bg-white rounded-xl shadow-sm border border-slate-200 font-sans">
       
       {/* SECTION 1: FILTERS */}
-      <div className="flex flex-col xl:flex-row justify-between items-start gap-6 border-b border-slate-100 pb-6 mb-6">
+      <div className="flex flex-col xl:flex-row justify-between items-start gap-6 border-b border-slate-100 pb-5 mb-4">
         
         {/* Utility Filters */}
         <div>
@@ -518,6 +829,33 @@ export default function GrafikDB2({ selectedOutlets = [], targetYear = '' }) {
            </div>
         </div>
 
+      </div>
+
+      {/* SECTION 2: OUTLET HEADER & EXPORT PNG */}
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div className="flex items-center gap-2.5">
+          <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-sm font-extrabold tracking-wide shadow-sm">
+            <Building2 className="w-4 h-4 text-blue-400" />
+            {displayOutletName}
+          </span>
+          {targetYear && (
+            <span className="px-2.5 py-1 rounded-md bg-blue-50 text-blue-700 border border-blue-200 text-xs font-bold">
+              Tahun {targetYear}
+            </span>
+          )}
+        </div>
+
+        {!loading && !error && rawData.length > 0 && selectedUtils.length > 0 && selectedMetrics.length > 0 && (
+          <button
+            type="button"
+            onClick={handleExportPNG}
+            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
+            title="Download tabel matriks sebagai gambar PNG Landscape"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Download PNG (Landscape)
+          </button>
+        )}
       </div>
 
       {loading && (

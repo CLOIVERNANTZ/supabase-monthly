@@ -339,7 +339,7 @@ export default function GrafikPage() {
                   </div>
 
                   {/* AREA UNTUK GRAFIK DATABASE 2 (DARI AI LAIN) */}
-                  <GrafikDB2 selectedOutlets={[db2Mappings[outlet] || outlet]} targetYear={targetYear} />
+                  <GrafikDB2 selectedOutlets={[db2Mappings[outlet] || outlet]} outletLabel={outlet} targetYear={targetYear} />
 
                 </div>
                 );

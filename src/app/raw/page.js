@@ -473,6 +473,8 @@ export default function RawDataPage() {
     if (!activePopupOutlet || !activePopupPeriod) return;
     const tMonth = activePopupPeriod.slice(0, 7);
     const cMonth = shiftMonth(tMonth, -1);
+    const targetItem = popupItems.find(it => it.category === cat);
+    const isMPlus1 = targetItem?.status === 'M+1';
 
     setPopupAutoDb2Loading(prev => ({ ...prev, [cat]: true }));
     setPopupAutoDb2Msg(prev => ({ ...prev, [cat]: '' }));
@@ -482,6 +484,7 @@ export default function RawDataPage() {
         category: cat,
         targetMonth: tMonth,
         compareMonth: cMonth,
+        isMPlus1,
       });
       if (res.ok) {
         const { error } = await supabase

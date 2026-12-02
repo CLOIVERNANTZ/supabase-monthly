@@ -297,7 +297,8 @@ export default function AnalisaPage() {
     setGeneratingNote(true);
     setEditingNote({ outlet, category, text: 'Memuat data DB2...' });
     try {
-      const res = await generateAutoDb2Note({ outlet, category, targetMonth, compareMonth });
+      const isMPlus1 = mPlus1Set.has(`${outlet}_${category}`);
+      const res = await generateAutoDb2Note({ outlet, category, targetMonth, compareMonth, isMPlus1 });
       setEditingNote({ outlet, category, text: res.text });
     } catch (err) {
       console.error('Error generating auto note:', err);
@@ -311,7 +312,8 @@ export default function AnalisaPage() {
     setModalAutoDb2Loading(prev => ({ ...prev, [category]: true }));
     setModalAutoDb2Msg(prev => ({ ...prev, [category]: '' }));
     try {
-      const res = await generateAutoDb2Note({ outlet, category, targetMonth, compareMonth });
+      const isMPlus1 = mPlus1Set.has(`${outlet}_${category}`);
+      const res = await generateAutoDb2Note({ outlet, category, targetMonth, compareMonth, isMPlus1 });
       if (res.ok) {
         const formattedTarget = `${targetMonth}-01`;
         const { error } = await supabase

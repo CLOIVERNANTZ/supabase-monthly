@@ -1,4 +1,5 @@
 import { supabase2 } from '@/lib/supabase2';
+import { shiftMonth } from '@/utils/dateFormatter';
 
 export const normalizePeriode = (p) => {
   if (!p) return null;
@@ -52,15 +53,23 @@ export const parseNum = (v) => {
 };
 
 /**
- * Compute Auto DB2 analysis text comparing targetMonth vs compareMonth for (outlet, category).
+ * Compute Auto DB2 analysis text for (outlet, category).
+ * - Normal mode (isMPlus1 = false): compares targetMonth vs compareMonth (e.g. Nov vs Oct).
+ * - M+1 mode (isMPlus1 = true): compares compareMonth vs compareMonth - 1 (e.g. Oct vs Sep).
  * Returns { ok: boolean, text: string }.
  */
-export const generateAutoDb2Note = async ({ outlet, category, targetMonth, compareMonth }) => {
+export const generateAutoDb2Note = async ({ outlet, category, targetMonth, compareMonth, isMPlus1 = false }) => {
   if (!supabase2) {
     return { ok: false, text: 'Database PIC tidak terhubung.' };
   }
   if (!outlet || !category || !targetMonth || !compareMonth) {
     return { ok: false, text: 'Parameter outlet/periode tidak lengkap.' };
+  }
+
+  const effectiveTarget = isMPlus1 ? compareMonth : targetMonth;
+  const effectiveCompare = isMPlus1 ? shiftMonth(compareMonth, -1) : compareMonth;
+  if (!effectiveTarget || !effectiveCompare) {
+    return { ok: false, text: 'Periode pembanding DB2 tidak valid.' };
   }
 
   const utilsMap = {
@@ -114,7 +123,7 @@ export const generateAutoDb2Note = async ({ outlet, category, targetMonth, compa
   const utilsMapData = {};
   for (const row of rows) {
     const norm = normalizePeriode(row.periode);
-    if (norm === targetMonth || norm === compareMonth) {
+    if (norm === effectiveTarget || norm === effectiveCompare) {
       if (!utilsMapData[row.utility]) utilsMapData[row.utility] = {};
       if (utilsMapData[row.utility][norm]) {
         const existing = utilsMapData[row.utility][norm];
@@ -129,9 +138,9 @@ export const generateAutoDb2Note = async ({ outlet, category, targetMonth, compa
 
   let bestUtil = null;
   for (const [util, periods] of Object.entries(utilsMapData)) {
-    if (periods[targetMonth] && periods[compareMonth]) {
-      const uC = parseNum(periods[targetMonth].usage);
-      const uP = parseNum(periods[compareMonth].usage);
+    if (periods[effectiveTarget] && periods[effectiveCompare]) {
+      const uC = parseNum(periods[effectiveTarget].usage);
+      const uP = parseNum(periods[effectiveCompare].usage);
       if (uC > 0 && uP > 0) {
         bestUtil = util;
         break;
@@ -141,11 +150,16 @@ export const generateAutoDb2Note = async ({ outlet, category, targetMonth, compa
   }
 
   if (!bestUtil) {
-    return { ok: false, text: 'Data bulan current/lalu tidak lengkap di DB2.' };
+    return {
+      ok: false,
+      text: isMPlus1
+        ? `Data M+1 (${effectiveCompare} vs ${effectiveTarget}) tidak lengkap di DB2.`
+        : `Data (${effectiveCompare} vs ${effectiveTarget}) tidak lengkap di DB2.`,
+    };
   }
 
-  const targetRow = utilsMapData[bestUtil][targetMonth];
-  const compareRow = utilsMapData[bestUtil][compareMonth];
+  const targetRow = utilsMapData[bestUtil][effectiveTarget];
+  const compareRow = utilsMapData[bestUtil][effectiveCompare];
 
   const uCur = Math.round(parseNum(targetRow.usage));
   const uPrev = Math.round(parseNum(compareRow.usage));

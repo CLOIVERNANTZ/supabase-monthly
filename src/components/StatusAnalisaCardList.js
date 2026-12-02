@@ -102,11 +102,19 @@ export default function StatusAnalisaCardList({
                     type="button"
                     onClick={() => onAutoDb2(item.category)}
                     disabled={Boolean(autoDb2LoadingMap[item.category])}
-                    className="px-1.5 py-0.5 bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-bold rounded shadow-sm flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer"
-                    title={`Auto-generate analisis ${item.category} dari DB2`}
+                    className={`px-1.5 py-0.5 text-white text-[10px] font-bold rounded shadow-sm flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer ${
+                      item.status === 'M+1'
+                        ? 'bg-pink-600 hover:bg-pink-700'
+                        : 'bg-blue-600 hover:bg-blue-700'
+                    }`}
+                    title={
+                      item.status === 'M+1'
+                        ? `Auto-generate analisis ${item.category} M+1 dari DB2 (bulan lalu vs 2 bulan lalu)`
+                        : `Auto-generate analisis ${item.category} dari DB2 (current vs bulan lalu)`
+                    }
                   >
                     <Wand2 className={`w-2.5 h-2.5 ${autoDb2LoadingMap[item.category] ? 'animate-spin' : ''}`} />
-                    {autoDb2LoadingMap[item.category] ? '...' : 'Auto DB2'}
+                    {autoDb2LoadingMap[item.category] ? '...' : item.status === 'M+1' ? 'Auto DB2 (M+1)' : 'Auto DB2'}
                   </button>
                 )}
                 <select

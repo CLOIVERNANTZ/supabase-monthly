@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { supabase2 } from '@/lib/supabase2';
-import { Download, Search, Check, ChevronDown, ChevronLeft, ChevronRight, Filter, UserCheck, FileText, X, Wand2 } from 'lucide-react';
+import { Download, Search, Check, ChevronDown, ChevronLeft, ChevronRight, Filter, UserCheck, FileText, X, Wand2, Pencil, Trash2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { formatUIDate } from '@/utils/dateFormatter';
 import { generateAutoDb2Note } from '@/utils/autoNoteDb2';
@@ -435,6 +435,42 @@ export default function RawDataPage() {
 
   const [popupAutoDb2Loading, setPopupAutoDb2Loading] = useState({});
   const [popupAutoDb2Msg, setPopupAutoDb2Msg] = useState({});
+  const [editingPopupAnalisis, setEditingPopupAnalisis] = useState(null); // { category, text }
+  const [popupAnalisisSaving, setPopupAnalisisSaving] = useState({});
+
+  const handleSavePopupAnalisis = async (cat, newText) => {
+    if (!activePopupOutlet || !activePopupPeriod || !cat) return;
+    const trimmed = String(newText ?? '').trim();
+    setPopupAnalisisSaving(prev => ({ ...prev, [cat]: true }));
+    try {
+      if (!trimmed) {
+        const { error } = await supabase
+          .from('a_utilities_notes')
+          .update({ note: '' })
+          .match({ outlet_code: activePopupOutlet, upload_month: activePopupPeriod, category: cat });
+        if (error) throw error;
+        setPopupItems(prev => prev.map(it => it.category === cat ? { ...it, analisis: '' } : it));
+      } else {
+        const { error } = await supabase
+          .from('a_utilities_notes')
+          .upsert(
+            { outlet_code: activePopupOutlet, upload_month: activePopupPeriod, category: cat, note: newText },
+            { onConflict: 'outlet_code,upload_month,category' }
+          );
+        if (error) throw error;
+        setPopupItems(prev => prev.map(it =>
+          it.category === cat ? { ...it, analisis: newText, status: it.status || 'normal' } : it
+        ));
+      }
+      setPopupAutoDb2Msg(prev => ({ ...prev, [cat]: '' }));
+      setEditingPopupAnalisis(prev => (prev?.category === cat ? null : prev));
+    } catch (err) {
+      console.error('Error saving/deleting popup analisis:', err);
+      setPopupAutoDb2Msg(prev => ({ ...prev, [cat]: `Gagal menyimpan analisis: ${err.message}` }));
+    } finally {
+      setPopupAnalisisSaving(prev => ({ ...prev, [cat]: false }));
+    }
+  };
 
   const handlePopupAutoDb2 = async (cat) => {
     if (!activePopupOutlet || !activePopupPeriod) return;
@@ -464,6 +500,7 @@ export default function RawDataPage() {
           it.category === cat ? { ...it, analisis: res.text, status: it.status || 'normal' } : it
         ));
         setPopupAutoDb2Msg(prev => ({ ...prev, [cat]: 'ok' }));
+        setEditingPopupAnalisis(prev => (prev?.category === cat ? null : prev));
       } else {
         setPopupAutoDb2Msg(prev => ({ ...prev, [cat]: res.text }));
       }
@@ -478,6 +515,7 @@ export default function RawDataPage() {
   useEffect(() => {
     if (!showAnalisaPopup) return;
     setPopupAutoDb2Msg({});
+    setEditingPopupAnalisis(null);
     if (!activePopupOutlet || !activePopupPeriod) {
       setPopupItems([]);
       setPopupSummaryNote('');
@@ -491,12 +529,21 @@ export default function RawDataPage() {
       setPopupLoading(true);
       setKomentarSaveStatus({});
       try {
-        const [notesRes, m1Res, blankRes, rawRes] = await Promise.all([
+        const [yy, mm] = activePopupPeriod.slice(0, 7).split('-').map(Number);
+        const prevD = new Date(yy, mm - 2, 1);
+        const prevPeriod = `${prevD.getFullYear()}-${String(prevD.getMonth() + 1).padStart(2, '0')}-01`;
+
+        const [notesRes, prevNotesRes, m1Res, blankRes, rawRes, prevRawRes] = await Promise.all([
           supabase
             .from('a_utilities_notes')
             .select('category, note, manual_amount, color')
             .eq('outlet_code', activePopupOutlet)
             .eq('upload_month', activePopupPeriod),
+          supabase
+            .from('a_utilities_notes')
+            .select('category, manual_amount')
+            .eq('outlet_code', activePopupOutlet)
+            .eq('upload_month', prevPeriod),
           supabase
             .from('a_utilities_mplus1')
             .select('category')
@@ -511,6 +558,11 @@ export default function RawDataPage() {
             .select('category, debit_amount, credit_amount')
             .eq('outlet_code', activePopupOutlet)
             .eq('upload_month', activePopupPeriod),
+          supabase
+            .from('a_utilities_raw')
+            .select('category, debit_amount, credit_amount')
+            .eq('outlet_code', activePopupOutlet)
+            .eq('upload_month', prevPeriod),
         ]);
 
         if (cancelled) return;
@@ -524,12 +576,24 @@ export default function RawDataPage() {
           }
         });
 
+        const prevManualMap = {};
+        (prevNotesRes.data || []).forEach(n => {
+          if (n.manual_amount !== undefined && n.manual_amount !== null) {
+            prevManualMap[n.category] = Number(n.manual_amount);
+          }
+        });
+
         const m1Set = new Set((m1Res.data || []).map(d => d.category));
         const blankSet = new Set((blankRes.data || []).map(d => d.category));
 
         const rawTotals = {};
         (rawRes.data || []).forEach(r => {
           rawTotals[r.category] = (rawTotals[r.category] || 0) + (r.debit_amount || 0) - (r.credit_amount || 0);
+        });
+
+        const prevRawTotals = {};
+        (prevRawRes.data || []).forEach(r => {
+          prevRawTotals[r.category] = (prevRawTotals[r.category] || 0) + (r.debit_amount || 0) - (r.credit_amount || 0);
         });
 
         const primaryCats = ['Listrik', 'PAM'];
@@ -542,7 +606,11 @@ export default function RawDataPage() {
           const isBlank = blankSet.has(cat);
           const analisis = notesMap[cat] || '';
           const komentar = notesMap[`${cat}_KOMENTAR`] || '';
-          const hasData = (rawTotals[cat] || 0) > 0 || manualMap[cat] != null;
+          const current = manualMap[cat] != null ? manualMap[cat] : (rawTotals[cat] || 0);
+          const prev = prevManualMap[cat] != null ? prevManualMap[cat] : (prevRawTotals[cat] || 0);
+          const diff = current - prev;
+          const pct = prev > 0 ? (diff / prev) * 100 : (diff > 0 ? 100 : 0);
+          const hasData = current > 0 || prev > 0;
 
           let status = '';
           if (isM1) status = 'M+1';
@@ -555,6 +623,10 @@ export default function RawDataPage() {
             category: cat,
             status,
             analisis,
+            current,
+            prev,
+            diff,
+            pct,
             doneStatus: notesMap[`${cat}_STATUS`] === 'DONE',
             hasAnyInfo: isM1 || isBlank || hasData || Boolean(analisis) || Boolean(komentar),
           };
@@ -882,6 +954,20 @@ export default function RawDataPage() {
                           {saveStat === 'saving' && <span className="text-[10px] text-amber-600 font-semibold">Menyimpan...</span>}
                           {saveStat === 'saved' && <span className="text-[10px] text-emerald-600 font-semibold">Tersimpan ✓</span>}
                           {saveStat === 'error' && <span className="text-[10px] text-red-600 font-semibold">Gagal</span>}
+                          {(item.current > 0 || item.prev > 0) && (
+                            <span
+                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded tabular-nums ${
+                                item.diff > 0
+                                  ? 'bg-red-50 text-red-600 border border-red-200'
+                                  : item.diff < 0
+                                    ? 'bg-emerald-50 text-emerald-600 border border-emerald-200'
+                                    : 'bg-slate-50 text-slate-500 border border-slate-200'
+                              }`}
+                              title={`Bulan Ini: Rp ${item.current.toLocaleString('id-ID')} | Bulan Lalu: Rp ${item.prev.toLocaleString('id-ID')}`}
+                            >
+                              {item.diff > 0 ? '▲' : item.diff < 0 ? '▼' : ''} {Math.abs(item.pct).toFixed(1)}% · Rp {Math.abs(item.diff).toLocaleString('id-ID')}
+                            </span>
+                          )}
                           {['Listrik', 'PAM', 'Gas'].includes(item.category) && (
                             <button
                               type="button"
@@ -935,11 +1021,80 @@ export default function RawDataPage() {
                         </div>
 
                         <div className="flex items-start gap-1.5">
-                          <span className="text-slate-500 font-semibold min-w-[64px] shrink-0">analisis :</span>
+                          <span className="text-slate-500 font-semibold min-w-[64px] shrink-0 pt-0.5">analisis :</span>
                           <div className="flex-1 min-w-0">
-                            <span className="text-slate-700 whitespace-pre-wrap break-words">
-                              {item.analisis || ''}
-                            </span>
+                            {editingPopupAnalisis?.category === item.category ? (
+                              <div className="space-y-1.5">
+                                <textarea
+                                  rows={2}
+                                  autoFocus
+                                  value={editingPopupAnalisis.text}
+                                  onChange={(e) => setEditingPopupAnalisis(prev => ({ ...prev, text: e.target.value }))}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Escape') {
+                                      setEditingPopupAnalisis(null);
+                                    } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                                      e.preventDefault();
+                                      handleSavePopupAnalisis(item.category, editingPopupAnalisis.text);
+                                    }
+                                  }}
+                                  placeholder={`Ketik analisis ${item.category}...`}
+                                  className="w-full px-2 py-1 text-xs bg-white border border-blue-400 rounded-md focus:outline-none focus:ring-1 focus:ring-blue-500 resize-y"
+                                />
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSavePopupAnalisis(item.category, editingPopupAnalisis.text)}
+                                    disabled={Boolean(popupAnalisisSaving[item.category])}
+                                    className="px-2 py-0.5 bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-bold rounded flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <Check className="w-2.5 h-2.5" />
+                                    {popupAnalisisSaving[item.category] ? 'Menyimpan...' : 'Simpan'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingPopupAnalisis(null)}
+                                    disabled={Boolean(popupAnalisisSaving[item.category])}
+                                    className="px-2 py-0.5 bg-slate-200 hover:bg-slate-300 text-slate-700 text-[10px] font-bold rounded transition-colors cursor-pointer"
+                                  >
+                                    Batal
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex items-start justify-between gap-2">
+                                <span
+                                  onClick={() => setEditingPopupAnalisis({ category: item.category, text: item.analisis || '' })}
+                                  className={`whitespace-pre-wrap break-words flex-1 min-w-0 rounded px-1 -mx-1 transition-colors cursor-pointer hover:bg-slate-100 ${
+                                    item.analisis ? 'text-slate-700' : 'text-slate-400 italic'
+                                  }`}
+                                  title="Klik untuk edit analisis"
+                                >
+                                  {item.analisis || '(Kosong)'}
+                                </span>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingPopupAnalisis({ category: item.category, text: item.analisis || '' })}
+                                    className="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors cursor-pointer"
+                                    title="Edit analisis"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                  </button>
+                                  {item.analisis && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSavePopupAnalisis(item.category, '')}
+                                      disabled={Boolean(popupAnalisisSaving[item.category])}
+                                      className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors disabled:opacity-50 cursor-pointer"
+                                      title="Hapus analisis"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            )}
                             {popupAutoDb2Msg[item.category] && popupAutoDb2Msg[item.category] !== 'ok' && (
                               <div className="text-[10px] text-amber-700 font-semibold mt-0.5">
                                 {popupAutoDb2Msg[item.category]}

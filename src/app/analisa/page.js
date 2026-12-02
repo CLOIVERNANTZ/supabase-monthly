@@ -3,7 +3,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
 import { supabase2 } from '@/lib/supabase2';
-import { Download, Check, X, MessageSquare, AlertTriangle, Wand2, Copy, ChevronLeft, ChevronRight, FileText } from 'lucide-react';
+import { Download, Check, X, MessageSquare, AlertTriangle, Wand2, Copy, ChevronLeft, ChevronRight, FileText, Pencil, Trash2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { formatUIDate } from '@/utils/dateFormatter';
 import { generateAutoDb2Note, normalizePeriode, parseNum } from '@/utils/autoNoteDb2';
@@ -55,6 +55,10 @@ export default function AnalisaPage() {
   const [modalKomentarStatus, setModalKomentarStatus] = useState({});
   const modalKomentarTimersRef = useRef({});
   const modalPendingKomentarRef = useRef({});
+  const [availableRawMonths, setAvailableRawMonths] = useState([]);
+  const [rawIncludeNextMonth, setRawIncludeNextMonth] = useState(false);
+  const [rawCustomMonth, setRawCustomMonth] = useState('');
+  const drillRequestIdRef = useRef(0);
 
   useEffect(() => {
     const now = new Date();
@@ -114,12 +118,24 @@ export default function AnalisaPage() {
       const { data: rawCompareData, error: compareError } = await supabase.from('a_utilities_raw').select('*').eq('upload_month', formattedCompare).limit(50000);
       if (compareError) throw compareError;
       
-      // Fetch Notes, M+1, Blank
-      const [notesRes, m1Res, blankRes] = await Promise.all([
+      // Fetch Notes, M+1, Blank, Available Raw Periods
+      const [notesRes, m1Res, blankRes, periodsRes] = await Promise.all([
         supabase.from('a_utilities_notes').select('*').eq('upload_month', formattedTarget),
         supabase.from('a_utilities_mplus1').select('outlet_code, category').eq('is_active', true),
         supabase.from('a_utilities_master_blank').select('outlet_code, category'),
+        supabase.from('a_utilities_periods').select('upload_month'),
       ]);
+
+      if (!periodsRes.error && periodsRes.data) {
+        const uniqueMonths = Array.from(
+          new Set(
+            periodsRes.data
+              .map(p => (p.upload_month ? String(p.upload_month).slice(0, 7) : ''))
+              .filter(Boolean)
+          )
+        ).sort((a, b) => b.localeCompare(a));
+        setAvailableRawMonths(uniqueMonths);
+      }
 
       if (!notesRes.error && notesRes.data) {
         const notesObj = {};
@@ -228,6 +244,45 @@ export default function AnalisaPage() {
 
   const [modalAutoDb2Loading, setModalAutoDb2Loading] = useState({});
   const [modalAutoDb2Msg, setModalAutoDb2Msg] = useState({});
+  const [editingModalAnalisis, setEditingModalAnalisis] = useState(null); // { category, text }
+  const [modalAnalisisSaving, setModalAnalisisSaving] = useState({});
+
+  const handleSaveModalAnalisis = async (outlet, category, newText) => {
+    if (!outlet || !category || !targetMonth) return;
+    const formattedTarget = `${targetMonth}-01`;
+    const trimmed = String(newText ?? '').trim();
+    setModalAnalisisSaving(prev => ({ ...prev, [category]: true }));
+    try {
+      if (!trimmed) {
+        const { error } = await supabase
+          .from('a_utilities_notes')
+          .update({ note: '' })
+          .match({ outlet_code: outlet, upload_month: formattedTarget, category });
+        if (error) throw error;
+        setNotes(prev => {
+          const next = { ...prev };
+          delete next[`${outlet}_${category}`];
+          return next;
+        });
+      } else {
+        const { error } = await supabase
+          .from('a_utilities_notes')
+          .upsert(
+            { outlet_code: outlet, upload_month: formattedTarget, category, note: newText },
+            { onConflict: 'outlet_code,upload_month,category' }
+          );
+        if (error) throw error;
+        setNotes(prev => ({ ...prev, [`${outlet}_${category}`]: newText }));
+      }
+      setModalAutoDb2Msg(prev => ({ ...prev, [category]: '' }));
+      setEditingModalAnalisis(prev => (prev?.category === category ? null : prev));
+    } catch (err) {
+      console.error('Error saving/deleting modal analisis:', err);
+      setModalAutoDb2Msg(prev => ({ ...prev, [category]: `Gagal menyimpan analisis: ${err.message}` }));
+    } finally {
+      setModalAnalisisSaving(prev => ({ ...prev, [category]: false }));
+    }
+  };
 
   const handleGenerateAutoNote = async (outlet, category) => {
     if (!supabase2) {
@@ -263,6 +318,7 @@ export default function AnalisaPage() {
         if (error) throw error;
         setNotes(prev => ({ ...prev, [`${outlet}_${category}`]: res.text }));
         setModalAutoDb2Msg(prev => ({ ...prev, [category]: 'ok' }));
+        setEditingModalAnalisis(prev => (prev?.category === category ? null : prev));
       } else {
         setModalAutoDb2Msg(prev => ({ ...prev, [category]: res.text }));
       }
@@ -378,30 +434,82 @@ export default function AnalisaPage() {
     }, 600);
   };
 
-  const handleAnomalyClick = async (outletCode, category, spvName = null) => {
-    flushModalPendingKomentar();
-    setModalKomentarStatus({});
-    setModalAutoDb2Msg({});
-    setDrilldownTarget({ outlet: outletCode, category, spvName });
-    setDrilldownOutlet(`${outletCode} - ${category}`);
-    setShowDrilldown(true);
+  const nextTargetMonth = useMemo(() => {
+    if (!targetMonth) return '';
+    const [y, m] = targetMonth.split('-').map(Number);
+    if (!y || !m) return '';
+    const d = new Date(y, m, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  }, [targetMonth]);
+
+  const computeDrilldownMonths = (includeNext = rawIncludeNextMonth, customM = rawCustomMonth) => {
+    const list = [];
+    const addUnique = (m) => {
+      if (m && !list.includes(m)) list.push(m);
+    };
+    addUnique(targetMonth);
+    addUnique(compareMonth);
+    if (includeNext && nextTargetMonth) addUnique(nextTargetMonth);
+    if (customM) addUnique(customM);
+    return list.sort((a, b) => b.localeCompare(a));
+  };
+
+  const activeRawMonths = useMemo(
+    () => computeDrilldownMonths(rawIncludeNextMonth, rawCustomMonth),
+    [targetMonth, compareMonth, rawIncludeNextMonth, nextTargetMonth, rawCustomMonth]
+  );
+
+  const fetchDrilldownRaw = async (outletCode, category, includeNext = rawIncludeNextMonth, customM = rawCustomMonth) => {
+    const reqId = ++drillRequestIdRef.current;
     setDrillLoading(true);
     try {
-      const months = [`${targetMonth}-01`, `${compareMonth}-01`];
+      const monthKeys = computeDrilldownMonths(includeNext, customM);
+      const months = monthKeys.map(m => `${m}-01`);
       const { data: rawData, error } = await supabase.from('a_utilities_raw')
         .select('*')
         .eq('outlet_code', outletCode)
         .eq('category', category)
         .in('upload_month', months)
+        .order('upload_month', { ascending: false })
         .order('trx_date', { ascending: false });
-        
+
       if (error) throw error;
-      setDrilldownData(rawData || []);
+      if (reqId === drillRequestIdRef.current) {
+        setDrilldownData(rawData || []);
+      }
     } catch (err) {
       console.error('Drilldown error:', err);
     } finally {
-      setDrillLoading(false);
+      if (reqId === drillRequestIdRef.current) {
+        setDrillLoading(false);
+      }
     }
+  };
+
+  const handleToggleRawNextMonth = () => {
+    const nextVal = !rawIncludeNextMonth;
+    setRawIncludeNextMonth(nextVal);
+    if (showDrilldown && drilldownTarget.outlet && drilldownTarget.category) {
+      fetchDrilldownRaw(drilldownTarget.outlet, drilldownTarget.category, nextVal, rawCustomMonth);
+    }
+  };
+
+  const handleRawCustomMonthChange = (newCustom) => {
+    setRawCustomMonth(newCustom);
+    if (showDrilldown && drilldownTarget.outlet && drilldownTarget.category) {
+      fetchDrilldownRaw(drilldownTarget.outlet, drilldownTarget.category, rawIncludeNextMonth, newCustom);
+    }
+  };
+
+  const handleAnomalyClick = async (outletCode, category, spvName = null) => {
+    flushModalPendingKomentar();
+    setModalKomentarStatus({});
+    setModalAutoDb2Msg({});
+    setEditingModalAnalisis(null);
+    setDrilldownTarget({ outlet: outletCode, category, spvName });
+    setDrilldownOutlet(`${outletCode} - ${category}`);
+    setShowDrilldown(true);
+    await fetchDrilldownRaw(outletCode, category, rawIncludeNextMonth, rawCustomMonth);
   };
 
   const anomalies = useMemo(() => {
@@ -857,7 +965,11 @@ export default function AnalisaPage() {
       const isBlank = blankSet.has(`${outlet}_${cat}`);
       const analisis = notes[`${outlet}_${cat}`] || '';
       const komentar = notes[`${outlet}_${cat}_KOMENTAR`] || '';
-      const hasData = (rowData[cat] || 0) > 0 || (rowData[`${cat}_prev`] || 0) > 0;
+      const current = rowData[cat] || 0;
+      const prev = rowData[`${cat}_prev`] || 0;
+      const diff = rowData[`${cat}_diff`] ?? (current - prev);
+      const pct = prev > 0 ? (diff / prev) * 100 : (diff > 0 ? 100 : 0);
+      const hasData = current > 0 || prev > 0;
 
       let status = '';
       if (isM1) status = 'M+1';
@@ -869,6 +981,10 @@ export default function AnalisaPage() {
         status,
         analisis,
         komentar,
+        current,
+        prev,
+        diff,
+        pct,
         doneStatus: notes[`${outlet}_${cat}_STATUS`] === 'DONE',
         hasAnyInfo: isM1 || isBlank || hasData || Boolean(analisis) || Boolean(komentar),
       };
@@ -1995,8 +2111,56 @@ export default function AnalisaPage() {
               {/* Modal Body: Raw Data di atas, Status & Analisa di bawah */}
               <div className="overflow-y-auto bg-slate-50/50 flex-1">
                 {/* Raw Data Section (di atas) */}
-                <div className="px-5 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-black text-slate-600 uppercase tracking-wider">
-                  Raw Data ({drilldownTarget.category})
+                <div className="px-5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="text-xs font-black text-slate-600 uppercase tracking-wider">
+                      Raw Data ({drilldownTarget.category})
+                    </span>
+                    <select
+                      value={rawCustomMonth}
+                      onChange={(e) => handleRawCustomMonthChange(e.target.value)}
+                      className="text-xs font-bold bg-white border border-slate-300 rounded-lg px-2.5 py-1 text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer shadow-xs"
+                      title="Tambah / Pilih Bulan Custom ke Raw Data"
+                    >
+                      <option value="">Bulan Raw: Default ({compareMonth} &amp; {targetMonth})</option>
+                      {availableRawMonths.map(m => (
+                        <option key={m} value={m}>
+                          + {formatUIDate(`${m}-01`)} ({m})
+                        </option>
+                      ))}
+                    </select>
+                    {nextTargetMonth && (
+                      <button
+                        type="button"
+                        onClick={handleToggleRawNextMonth}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer shadow-xs ${
+                          rawIncludeNextMonth
+                            ? 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-300'
+                        }`}
+                        title={`Otomatis tambah bulan depan (${nextTargetMonth}) ke Raw Data`}
+                      >
+                        {rawIncludeNextMonth ? `✓ Bulan+1 (${formatUIDate(`${nextTargetMonth}-01`)})` : '+ Bulan+1'}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+                    <span>Bulan aktif:</span>
+                    {activeRawMonths.map(m => (
+                      <span
+                        key={m}
+                        className={`px-2 py-0.5 rounded font-bold border ${
+                          m === nextTargetMonth
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : m === rawCustomMonth
+                            ? 'bg-amber-50 text-amber-700 border-amber-200'
+                            : 'bg-blue-50 text-blue-700 border-blue-200'
+                        }`}
+                      >
+                        {formatUIDate(`${m}-01`)}
+                      </span>
+                    ))}
+                  </div>
                 </div>
                 {drillLoading ? (
                   <div className="flex justify-center py-16 text-slate-500">
@@ -2105,6 +2269,20 @@ export default function AnalisaPage() {
                                 {saveStat === 'saving' && <span className="text-[10px] text-amber-600 font-semibold">Menyimpan...</span>}
                                 {saveStat === 'saved' && <span className="text-[10px] text-emerald-600 font-semibold">Tersimpan ✓</span>}
                                 {saveStat === 'error' && <span className="text-[10px] text-red-600 font-semibold">Gagal</span>}
+                                {(item.current > 0 || item.prev > 0) && (
+                                  <span
+                                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded tabular-nums ${
+                                      item.diff > 0
+                                        ? 'bg-red-50 text-red-600 border border-red-200'
+                                        : item.diff < 0
+                                          ? 'bg-emerald-50 text-emerald-600 border border-emerald-200'
+                                          : 'bg-slate-50 text-slate-500 border border-slate-200'
+                                    }`}
+                                    title={`Bulan Ini: Rp ${item.current.toLocaleString('id-ID')} | Bulan Lalu: Rp ${item.prev.toLocaleString('id-ID')}`}
+                                  >
+                                    {item.diff > 0 ? '▲' : item.diff < 0 ? '▼' : ''} {Math.abs(item.pct).toFixed(1)}% · Rp {Math.abs(item.diff).toLocaleString('id-ID')}
+                                  </span>
+                                )}
                                 {['Listrik', 'PAM', 'Gas'].includes(item.category) && (
                                   <button
                                     type="button"
@@ -2158,11 +2336,80 @@ export default function AnalisaPage() {
                               </div>
 
                               <div className="flex items-start gap-1.5">
-                                <span className="text-slate-500 font-semibold min-w-[64px] shrink-0">analisis :</span>
+                                <span className="text-slate-500 font-semibold min-w-[64px] shrink-0 pt-0.5">analisis :</span>
                                 <div className="flex-1 min-w-0">
-                                  <span className="text-slate-700 whitespace-pre-wrap break-words">
-                                    {item.analisis || ''}
-                                  </span>
+                                  {editingModalAnalisis?.category === item.category ? (
+                                    <div className="space-y-1.5">
+                                      <textarea
+                                        rows={2}
+                                        autoFocus
+                                        value={editingModalAnalisis.text}
+                                        onChange={(e) => setEditingModalAnalisis(prev => ({ ...prev, text: e.target.value }))}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Escape') {
+                                            setEditingModalAnalisis(null);
+                                          } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                                            e.preventDefault();
+                                            handleSaveModalAnalisis(activeOutlet, item.category, editingModalAnalisis.text);
+                                          }
+                                        }}
+                                        placeholder={`Ketik analisis ${item.category}...`}
+                                        className="w-full px-2 py-1 text-xs bg-white border border-blue-400 rounded-md focus:outline-none focus:ring-1 focus:ring-blue-500 resize-y"
+                                      />
+                                      <div className="flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSaveModalAnalisis(activeOutlet, item.category, editingModalAnalisis.text)}
+                                          disabled={Boolean(modalAnalisisSaving[item.category])}
+                                          className="px-2 py-0.5 bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-bold rounded flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer"
+                                        >
+                                          <Check className="w-2.5 h-2.5" />
+                                          {modalAnalisisSaving[item.category] ? 'Menyimpan...' : 'Simpan'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingModalAnalisis(null)}
+                                          disabled={Boolean(modalAnalisisSaving[item.category])}
+                                          className="px-2 py-0.5 bg-slate-200 hover:bg-slate-300 text-slate-700 text-[10px] font-bold rounded transition-colors cursor-pointer"
+                                        >
+                                          Batal
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div className="flex items-start justify-between gap-2">
+                                      <span
+                                        onClick={() => setEditingModalAnalisis({ category: item.category, text: item.analisis || '' })}
+                                        className={`whitespace-pre-wrap break-words flex-1 min-w-0 rounded px-1 -mx-1 transition-colors cursor-pointer hover:bg-slate-100 ${
+                                          item.analisis ? 'text-slate-700' : 'text-slate-400 italic'
+                                        }`}
+                                        title="Klik untuk edit analisis"
+                                      >
+                                        {item.analisis || '(Kosong)'}
+                                      </span>
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingModalAnalisis({ category: item.category, text: item.analisis || '' })}
+                                          className="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors cursor-pointer"
+                                          title="Edit analisis"
+                                        >
+                                          <Pencil className="w-3 h-3" />
+                                        </button>
+                                        {item.analisis && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleSaveModalAnalisis(activeOutlet, item.category, '')}
+                                            disabled={Boolean(modalAnalisisSaving[item.category])}
+                                            className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors disabled:opacity-50 cursor-pointer"
+                                            title="Hapus analisis"
+                                          >
+                                            <Trash2 className="w-3 h-3" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                  )}
                                   {modalAutoDb2Msg[item.category] && modalAutoDb2Msg[item.category] !== 'ok' && (
                                     <div className="text-[10px] text-amber-700 font-semibold mt-0.5">
                                       {modalAutoDb2Msg[item.category]}

@@ -4,10 +4,11 @@ import { useState } from 'react';
 import * as XLSX from 'xlsx';
 import Papa from 'papaparse';
 import { supabase } from '@/lib/supabase';
-import { processRawData, extractRowsFromMatrix, deduplicateUtilityRows } from '@/utils/parser';
+import { processRawData, extractRowsFromMatrix, deduplicateUtilityRows, computeSmartSyncDiff } from '@/utils/parser';
 import { UploadCloud, AlertCircle, CheckCircle2, ChevronRight, ToggleLeft, ToggleRight } from 'lucide-react';
 
 const OUTLET_CHUNK_SIZE = 40;
+const DELETE_ID_CHUNK_SIZE = 100;
 const DB_BATCH_SIZE = 500;
 const yieldToMain = () => new Promise(resolve => setTimeout(resolve, 0));
 
@@ -206,8 +207,11 @@ export default function UploadPage() {
         outletGroupMap[row.outlet_code] = g;
       });
 
-      // 3. Fetch OLD raw data (paginated per chunk to avoid 1000-row limit)
-      currentStep = 'Mengambil data lama untuk Audit Log';
+      // 3. Fetch OLD raw data for uploaded (month, outlet) scopes (paginated per chunk to avoid 1000-row limit)
+      currentStep = 'Mengambil data lama untuk Smart Diff & Audit Log';
+      const uploadedScopes = new Set(
+        uploadRows.map(r => `${String(r.upload_month ?? '').trim().slice(0, 10)}||${String(r.outlet_code ?? '').trim()}`)
+      );
       const oldData = [];
       for (let i = 0; i < outletChunks.length; i++) {
         setProgressText(`${currentStep} (outlet chunk ${i + 1}/${outletChunks.length})...`);
@@ -216,13 +220,18 @@ export default function UploadPage() {
         while (true) {
           const { data, error: oldErr } = await supabase
             .from('a_utilities_raw')
-            .select('upload_month, outlet_code, category, debit_amount')
+            .select('id, upload_month, outlet_code, category, journal_entry, series, trx_date, account_number, account_description, debit_amount, credit_amount, reference, originating_document_number, cabang, is_cabang_differs')
             .in('upload_month', uniqueMonths)
             .in('outlet_code', outletChunks[i])
             .range(from, from + pageSize - 1);
           if (oldErr) throw oldErr;
           const batch = data || [];
-          oldData.push(...batch);
+          batch.forEach(row => {
+            const scope = `${String(row.upload_month ?? '').trim().slice(0, 10)}||${String(row.outlet_code ?? '').trim()}`;
+            if (uploadedScopes.has(scope)) {
+              oldData.push(row);
+            }
+          });
           if (batch.length < pageSize) break;
           from += pageSize;
         }
@@ -265,37 +274,41 @@ export default function UploadPage() {
         }
       }
       
-      // 6. Delete old data (chunked by month & outlets)
-      currentStep = 'Menghapus data lama';
-      for (let mIdx = 0; mIdx < uniqueMonths.length; mIdx++) {
-        const month = uniqueMonths[mIdx];
-        const outletsInMonth = [...new Set(uploadRows.filter(r => r.upload_month === month).map(r => r.outlet_code))];
-        const monthOutletChunks = chunkArray(outletsInMonth, OUTLET_CHUNK_SIZE);
-        
-        for (let cIdx = 0; cIdx < monthOutletChunks.length; cIdx++) {
-          setProgressText(`${currentStep} bulan ${month} (${cIdx + 1}/${monthOutletChunks.length})...`);
+      // 6. Compute Smart Skip + Replace diff (skip identical rows, only delete removed/replaced rows and upsert changed/new rows)
+      currentStep = 'Membandingkan perubahan baris (Smart Skip + Replace)';
+      setProgressText(`${currentStep}...`);
+      const { idsToDelete, rowsToUpsert, skippedCount, totalScopes } = computeSmartSyncDiff(oldData, uploadRows);
+
+      if (idsToDelete.length > 0) {
+        currentStep = 'Menghapus baris lama/terhapus';
+        const deleteChunks = chunkArray(idsToDelete, DELETE_ID_CHUNK_SIZE);
+        let deletedSoFar = 0;
+        for (let i = 0; i < deleteChunks.length; i++) {
+          setProgressText(`${currentStep} (batch ${i + 1}/${deleteChunks.length} - ${deletedSoFar.toLocaleString('id-ID')}/${idsToDelete.length.toLocaleString('id-ID')} baris)...`);
           const { error: delErr } = await supabase
             .from('a_utilities_raw')
             .delete()
-            .eq('upload_month', month)
-            .in('outlet_code', monthOutletChunks[cIdx]);
+            .in('id', deleteChunks[i]);
           if (delErr) throw delErr;
+          deletedSoFar += deleteChunks[i].length;
         }
       }
       
-      // 7. Upsert deduplicated data in clear 500-row chunks
-      currentStep = 'Upload data baru ke DB';
-      const dataChunks = chunkArray(uploadRows, DB_BATCH_SIZE);
-      let uploadedCount = 0;
-      for (let i = 0; i < dataChunks.length; i++) {
-        const chunk = dataChunks[i];
-        currentStep = `Upload data baru (batch ${i + 1}/${dataChunks.length})`;
-        setProgressText(`${currentStep} - ${uploadedCount.toLocaleString('id-ID')}/${uploadRows.length.toLocaleString('id-ID')} baris...`);
-        const { error: insErr } = await supabase
-          .from('a_utilities_raw')
-          .upsert(chunk, { onConflict: 'journal_entry, trx_date, account_number, debit_amount, credit_amount' });
-        if (insErr) throw insErr;
-        uploadedCount += chunk.length;
+      // 7. Upsert only new/changed rows in 500-row chunks
+      if (rowsToUpsert.length > 0) {
+        currentStep = 'Upload baris baru/berubah ke DB';
+        const dataChunks = chunkArray(rowsToUpsert, DB_BATCH_SIZE);
+        let uploadedCount = 0;
+        for (let i = 0; i < dataChunks.length; i++) {
+          const chunk = dataChunks[i];
+          currentStep = `Upload baris baru/berubah (batch ${i + 1}/${dataChunks.length})`;
+          setProgressText(`${currentStep} - ${uploadedCount.toLocaleString('id-ID')}/${rowsToUpsert.length.toLocaleString('id-ID')} baris...`);
+          const { error: insErr } = await supabase
+            .from('a_utilities_raw')
+            .upsert(chunk, { onConflict: 'journal_entry, trx_date, account_number, debit_amount, credit_amount' });
+          if (insErr) throw insErr;
+          uploadedCount += chunk.length;
+        }
       }
       
       // 8. Save Audit Logs (chunked)
@@ -311,8 +324,18 @@ export default function UploadPage() {
         }
       }
       
-      const dupInfo = duplicateCount > 0 ? ` (${duplicateCount} duplikat dilewati)` : '';
-      setMessage({ type: 'success', text: `Upload & Replace berhasil (${uploadRows.length.toLocaleString('id-ID')} baris dalam ${dataChunks.length} batch${dupInfo})! ${auditLogs.length} jejak perubahan dicatat ke Riwayat Revisi.` });
+      const dupInfo = duplicateCount > 0 ? ` (${duplicateCount} duplikat file dilewati)` : '';
+      if (idsToDelete.length === 0 && rowsToUpsert.length === 0) {
+        setMessage({
+          type: 'success',
+          text: `Data sudah up-to-date! ${skippedCount.toLocaleString('id-ID')} baris (${totalScopes} scope bulan-outlet) sama persis & di-skip tanpa tulis ke DB${dupInfo}.`,
+        });
+      } else {
+        setMessage({
+          type: 'success',
+          text: `Smart Skip + Replace berhasil! ${rowsToUpsert.length.toLocaleString('id-ID')} baris baru/berubah di-upload, ${idsToDelete.length.toLocaleString('id-ID')} baris terhapus dibersihkan, ${skippedCount.toLocaleString('id-ID')} baris identik di-skip${dupInfo}. ${auditLogs.length} jejak perubahan dicatat ke Riwayat Revisi.`,
+        });
+      }
       setParsedData([]);
       setFiles([]);
       const fileInput = document.getElementById('file-upload-input');

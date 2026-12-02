@@ -323,6 +323,27 @@ export const extractRowsFromMatrix = (matrix) => {
   };
 };
 
+export const buildUtilityConflictKey = (row) => [
+  String(row.journal_entry ?? '').trim(),
+  String(row.trx_date ?? '').trim().slice(0, 10),
+  String(row.account_number ?? '').trim(),
+  Math.round((Number(row.debit_amount) || 0) * 100) / 100,
+  Math.round((Number(row.credit_amount) || 0) * 100) / 100,
+].join('||');
+
+export const buildUtilityRowSignature = (row) => [
+  buildUtilityConflictKey(row),
+  String(row.upload_month ?? '').trim().slice(0, 10),
+  String(row.outlet_code ?? '').trim(),
+  String(row.category ?? '').trim(),
+  String(row.series ?? '').trim(),
+  String(row.account_description ?? '').trim(),
+  String(row.reference ?? '').trim(),
+  String(row.originating_document_number ?? '').trim(),
+  String(row.cabang ?? '').trim(),
+  Boolean(row.is_cabang_differs) ? '1' : '0',
+].join('||');
+
 /**
  * Deduplicate parsed utility rows on the database conflict key:
  * (journal_entry, trx_date, account_number, debit_amount, credit_amount).
@@ -332,13 +353,7 @@ export const deduplicateUtilityRows = (rows) => {
   let duplicateCount = 0;
 
   for (const row of rows) {
-    const key = [
-      String(row.journal_entry ?? '').trim(),
-      String(row.trx_date ?? '').trim(),
-      String(row.account_number ?? '').trim(),
-      Number(row.debit_amount) || 0,
-      Number(row.credit_amount) || 0,
-    ].join('||');
+    const key = buildUtilityConflictKey(row);
 
     if (seen.has(key)) {
       duplicateCount++;
@@ -350,6 +365,68 @@ export const deduplicateUtilityRows = (rows) => {
   return {
     uniqueRows: Array.from(seen.values()),
     duplicateCount,
+  };
+};
+
+/**
+ * Compare existing DB rows (for uploaded month+outlet scopes) against fresh deduplicated upload rows.
+ * - Identical rows are skipped (0 DB writes).
+ * - Changed/new rows are returned in rowsToUpsert.
+ * - Rows present in DB within uploaded (upload_month, outlet_code) scopes that are missing
+ *   from uploadRows have their IDs returned in idsToDelete.
+ */
+export const computeSmartSyncDiff = (oldRows = [], uploadRows = []) => {
+  const uploadedScopes = new Set(
+    uploadRows.map(r => `${String(r.upload_month ?? '').trim().slice(0, 10)}||${String(r.outlet_code ?? '').trim()}`)
+  );
+
+  // Map existing rows by scope + conflictKey so duplicate/legacy keys can also be cleaned up safely
+  const oldByScopeAndKey = new Map();
+  const idsToDelete = [];
+
+  for (const oldRow of oldRows) {
+    const scope = `${String(oldRow.upload_month ?? '').trim().slice(0, 10)}||${String(oldRow.outlet_code ?? '').trim()}`;
+    if (!uploadedScopes.has(scope)) continue;
+
+    const cKey = buildUtilityConflictKey(oldRow);
+    const mapKey = `${scope}||${cKey}`;
+    if (!oldByScopeAndKey.has(mapKey)) {
+      oldByScopeAndKey.set(mapKey, oldRow);
+    } else if (oldRow.id) {
+      // Legacy duplicate in DB for same conflict key: mark extra row for cleanup
+      idsToDelete.push(oldRow.id);
+    }
+  }
+
+  const incomingKeysByScope = new Set();
+  const rowsToUpsert = [];
+  let skippedCount = 0;
+
+  for (const newRow of uploadRows) {
+    const scope = `${String(newRow.upload_month ?? '').trim().slice(0, 10)}||${String(newRow.outlet_code ?? '').trim()}`;
+    const cKey = buildUtilityConflictKey(newRow);
+    const mapKey = `${scope}||${cKey}`;
+    incomingKeysByScope.add(mapKey);
+
+    const existing = oldByScopeAndKey.get(mapKey);
+    if (existing && buildUtilityRowSignature(existing) === buildUtilityRowSignature(newRow)) {
+      skippedCount++;
+    } else {
+      rowsToUpsert.push(newRow);
+    }
+  }
+
+  for (const [mapKey, oldRow] of oldByScopeAndKey.entries()) {
+    if (!incomingKeysByScope.has(mapKey) && oldRow.id) {
+      idsToDelete.push(oldRow.id);
+    }
+  }
+
+  return {
+    idsToDelete,
+    rowsToUpsert,
+    skippedCount,
+    totalScopes: uploadedScopes.size,
   };
 };
 

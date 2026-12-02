@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
-import { Download, Search, Check, ChevronDown, Filter } from 'lucide-react';
+import { supabase2 } from '@/lib/supabase2';
+import { Download, Search, Check, ChevronDown, ChevronLeft, ChevronRight, Filter, UserCheck } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { formatUIDate } from '@/utils/dateFormatter';
 
@@ -82,6 +83,8 @@ export default function RawDataPage() {
   // Available filters based on DB
   const [availableOutlets, setAvailableOutlets] = useState([]);
   const [availablePeriods, setAvailablePeriods] = useState([]);
+  const [outletSpvMap, setOutletSpvMap] = useState({});
+  const [selectedSpv, setSelectedSpv] = useState('ALL');
   const allCategories = ['Listrik', 'PAM', 'Gas', 'FCU (WATER CHILLER)', 'Telp', 'Internet'];
   
   // Selected filters
@@ -124,32 +127,172 @@ export default function RawDataPage() {
     if (isInitialized) {
       const timer = setTimeout(() => {
         fetchData();
-      }, 500);
+      }, 300);
       return () => clearTimeout(timer);
     }
   }, [selectedOutlets, selectedCategories, selectedPeriods, isInitialized]);
 
+  const sortOutletsLikeDashboard = (outletCodes, masterRows = []) => {
+    const orderMap = {};
+    const groupMap = {};
+    const statusMap = {};
+
+    masterRows.forEach(o => {
+      let groups = o.custom_groups || [];
+      if (typeof groups === 'string') {
+        try { groups = JSON.parse(groups); } catch (e) { groups = []; }
+      }
+      groupMap[o.outlet_code] = Array.isArray(groups) ? groups : [];
+      orderMap[o.outlet_code] = o.order_index ?? 9999;
+      statusMap[o.outlet_code] = o.yang_masuk !== false;
+    });
+
+    const sortedBase = [...new Set(outletCodes)].sort((a, b) => {
+      const orderA = orderMap[a] ?? 9999;
+      const orderB = orderMap[b] ?? 9999;
+      if (orderA !== orderB) return orderA - orderB;
+      return a.localeCompare(b);
+    });
+
+    const active = sortedBase.filter(o => statusMap[o] !== false);
+    const inactive = sortedBase.filter(o => statusMap[o] === false);
+
+    const groupsOrder = ['LIFESTYLE', 'SG', 'SH'];
+    const ordered = [];
+    const added = new Set();
+
+    groupsOrder.forEach(gName => {
+      active.forEach(o => {
+        if (!added.has(o) && (groupMap[o] || []).includes(gName)) {
+          ordered.push(o);
+          added.add(o);
+        }
+      });
+    });
+
+    active.forEach(o => {
+      if (!added.has(o)) {
+        ordered.push(o);
+        added.add(o);
+      }
+    });
+
+    inactive.forEach(o => {
+      if (!added.has(o)) {
+        ordered.push(o);
+        added.add(o);
+      }
+    });
+
+    return ordered;
+  };
+
   const fetchMetadata = async () => {
     try {
-      // Fetch unique outlets from view
-      const { data: outletsData, error: outletsError } = await supabase.from('a_utilities_outlets').select('outlet_code');
-      if (outletsError) throw outletsError;
-      
-      if (outletsData) {
-        const outlets = outletsData.map(d => d.outlet_code).sort();
-        setAvailableOutlets(outlets);
+      const [outletsRes, masterRes, periodsRes] = await Promise.all([
+        supabase.from('a_utilities_outlets').select('outlet_code'),
+        supabase.from('a_master_outlet').select('outlet_code, custom_groups, yang_masuk, order_index'),
+        supabase.from('a_utilities_periods').select('upload_month'),
+      ]);
+
+      if (outletsRes.error) throw outletsRes.error;
+      if (periodsRes.error) throw periodsRes.error;
+
+      if (outletsRes.data) {
+        const rawCodes = outletsRes.data.map(d => d.outlet_code).filter(Boolean);
+        const orderedOutlets = sortOutletsLikeDashboard(rawCodes, masterRes.data || []);
+        setAvailableOutlets(orderedOutlets);
       }
 
-      // Fetch unique periods from view
-      const { data: periodsData, error: periodsError } = await supabase.from('a_utilities_periods').select('upload_month');
-      if (periodsError) throw periodsError;
-      
-      if (periodsData) {
-        const periods = periodsData.map(d => d.upload_month).sort((a,b) => b.localeCompare(a));
+      if (periodsRes.data) {
+        const periods = periodsRes.data.map(d => d.upload_month).sort((a, b) => b.localeCompare(a));
         setAvailablePeriods(periods);
+      }
+
+      // Fetch PIC SPV mapping from DB2
+      if (supabase2) {
+        const { data: usersData, error: usersErr } = await supabase2
+          .from('users')
+          .select('fullname, accessOutlets')
+          .eq('role', 'SPV AP');
+
+        if (!usersErr && usersData) {
+          const spvMap = {};
+          usersData.forEach(pic => {
+            let assigned = [];
+            try {
+              assigned = typeof pic.accessOutlets === 'string' ? JSON.parse(pic.accessOutlets) : pic.accessOutlets;
+            } catch (e) { assigned = []; }
+            (assigned || []).forEach(o => {
+              if (o) spvMap[String(o).trim().toUpperCase()] = pic.fullname;
+            });
+          });
+          setOutletSpvMap(spvMap);
+        }
       }
     } catch (error) {
       console.error('Error fetching metadata:', error);
+    }
+  };
+
+  const spvNames = useMemo(() => {
+    const names = new Set();
+    let hasUnmapped = false;
+    availableOutlets.forEach(o => {
+      const spv = outletSpvMap[String(o).trim().toUpperCase()];
+      if (spv) names.add(spv);
+      else hasUnmapped = true;
+    });
+    const sorted = Array.from(names).sort((a, b) => a.localeCompare(b));
+    if (hasUnmapped) sorted.push('Tanpa PIC');
+    return sorted;
+  }, [availableOutlets, outletSpvMap]);
+
+  const navigableOutlets = useMemo(() => {
+    if (selectedSpv === 'ALL') return availableOutlets;
+    return availableOutlets.filter(o => {
+      const spv = outletSpvMap[String(o).trim().toUpperCase()] || 'Tanpa PIC';
+      return spv === selectedSpv;
+    });
+  }, [availableOutlets, outletSpvMap, selectedSpv]);
+
+  const currentNavIndex = useMemo(() => {
+    if (selectedOutlets.length !== 1) return -1;
+    return navigableOutlets.indexOf(selectedOutlets[0]);
+  }, [selectedOutlets, navigableOutlets]);
+
+  const activeOutletSpv = useMemo(() => {
+    if (selectedOutlets.length !== 1) return null;
+    return outletSpvMap[String(selectedOutlets[0]).trim().toUpperCase()] || 'Tanpa PIC';
+  }, [selectedOutlets, outletSpvMap]);
+
+  const handlePrevOutlet = () => {
+    if (navigableOutlets.length === 0) return;
+    if (currentNavIndex === -1) {
+      setSelectedOutlets([navigableOutlets[navigableOutlets.length - 1]]);
+    } else if (currentNavIndex > 0) {
+      setSelectedOutlets([navigableOutlets[currentNavIndex - 1]]);
+    }
+  };
+
+  const handleNextOutlet = () => {
+    if (navigableOutlets.length === 0) return;
+    if (currentNavIndex === -1) {
+      setSelectedOutlets([navigableOutlets[0]]);
+    } else if (currentNavIndex < navigableOutlets.length - 1) {
+      setSelectedOutlets([navigableOutlets[currentNavIndex + 1]]);
+    }
+  };
+
+  const handleSpvChange = (newSpv) => {
+    setSelectedSpv(newSpv);
+    if (newSpv === 'ALL') return;
+    const filteredForSpv = availableOutlets.filter(o => {
+      const spv = outletSpvMap[String(o).trim().toUpperCase()] || 'Tanpa PIC';
+      return spv === newSpv;
+    });
+    if (filteredForSpv.length > 0 && (selectedOutlets.length !== 1 || !filteredForSpv.includes(selectedOutlets[0]))) {
+      setSelectedOutlets([filteredForSpv[0]]);
     }
   };
 
@@ -214,7 +357,7 @@ export default function RawDataPage() {
           />
           <MultiSelectDropdown 
             title="Outlet" 
-            options={availableOutlets} 
+            options={navigableOutlets} 
             selected={selectedOutlets} 
             setSelected={setSelectedOutlets} 
             search={outletSearch} 
@@ -232,6 +375,61 @@ export default function RawDataPage() {
             setShow={setShowCategoryDropdown} 
             dropdownRef={categoryRef} 
           />
+
+          {/* Navigasi Prev/Next Outlet (Urutan Dashboard) & Filter PIC SPV */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 shadow-sm">
+              <UserCheck className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <select
+                value={selectedSpv}
+                onChange={(e) => handleSpvChange(e.target.value)}
+                className="text-xs font-bold text-slate-700 bg-transparent focus:outline-none cursor-pointer"
+                title="Filter urutan Next/Prev berdasarkan PIC SPV"
+              >
+                <option value="ALL">Semua SPV ({availableOutlets.length})</option>
+                {spvNames.map(spv => (
+                  <option key={spv} value={spv}>
+                    SPV: {spv} ({availableOutlets.filter(o => (outletSpvMap[String(o).trim().toUpperCase()] || 'Tanpa PIC') === spv).length})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center bg-white border border-slate-300 rounded-lg shadow-sm overflow-hidden">
+              <button
+                type="button"
+                onClick={handlePrevOutlet}
+                disabled={navigableOutlets.length === 0 || currentNavIndex === 0}
+                className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed border-r border-slate-200 transition-colors cursor-pointer"
+                title="Outlet Sebelumnya (Urutan Dashboard)"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                Prev
+              </button>
+
+              <div className="px-2.5 py-1 flex items-center gap-2 bg-slate-50/80 text-xs">
+                <span className="font-bold text-slate-700 tabular-nums">
+                  {currentNavIndex >= 0 ? `${currentNavIndex + 1}/${navigableOutlets.length}` : `-/${navigableOutlets.length}`}
+                </span>
+                {activeOutletSpv && (
+                  <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-bold text-[10px] whitespace-nowrap">
+                    SPV: {activeOutletSpv}
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleNextOutlet}
+                disabled={navigableOutlets.length === 0 || (currentNavIndex >= 0 && currentNavIndex >= navigableOutlets.length - 1)}
+                className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed border-l border-slate-200 transition-colors cursor-pointer"
+                title="Outlet Berikutnya (Urutan Dashboard)"
+              >
+                Next
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 

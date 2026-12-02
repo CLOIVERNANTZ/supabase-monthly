@@ -29,7 +29,11 @@ export default function MPlus1Page() {
   };
 
   useEffect(() => {
-    fetchMPlus1Data();
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) fetchMPlus1Data();
+    });
+    return () => { cancelled = true; };
   }, []);
 
   const handleToggle = async (id, currentStatus) => {

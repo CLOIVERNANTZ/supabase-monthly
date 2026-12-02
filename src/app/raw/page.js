@@ -1,12 +1,68 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 import { supabase2 } from '@/lib/supabase2';
-import { Download, Search, Check, ChevronDown, ChevronLeft, ChevronRight, Filter, UserCheck, FileText, X, Wand2, Pencil, Trash2 } from 'lucide-react';
+import { Download, Search, Check, ChevronDown, ChevronLeft, ChevronRight, Filter, UserCheck, FileText, X } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { formatUIDate } from '@/utils/dateFormatter';
+import { formatUIDate, shiftMonth } from '@/utils/dateFormatter';
 import { generateAutoDb2Note } from '@/utils/autoNoteDb2';
+import StatusAnalisaCardList from '@/components/StatusAnalisaCardList';
+
+const sortOutletsLikeDashboard = (outletCodes, masterRows = []) => {
+  const orderMap = {};
+  const groupMap = {};
+  const statusMap = {};
+
+  masterRows.forEach(o => {
+    let groups = o.custom_groups || [];
+    if (typeof groups === 'string') {
+      try { groups = JSON.parse(groups); } catch (e) { groups = []; }
+    }
+    groupMap[o.outlet_code] = Array.isArray(groups) ? groups : [];
+    orderMap[o.outlet_code] = o.order_index ?? 9999;
+    statusMap[o.outlet_code] = o.yang_masuk !== false;
+  });
+
+  const sortedBase = [...new Set(outletCodes)].sort((a, b) => {
+    const orderA = orderMap[a] ?? 9999;
+    const orderB = orderMap[b] ?? 9999;
+    if (orderA !== orderB) return orderA - orderB;
+    return a.localeCompare(b);
+  });
+
+  const active = sortedBase.filter(o => statusMap[o] !== false);
+  const inactive = sortedBase.filter(o => statusMap[o] === false);
+
+  const groupsOrder = ['LIFESTYLE', 'SG', 'SH'];
+  const ordered = [];
+  const added = new Set();
+
+  groupsOrder.forEach(gName => {
+    active.forEach(o => {
+      if (!added.has(o) && (groupMap[o] || []).includes(gName)) {
+        ordered.push(o);
+        added.add(o);
+      }
+    });
+  });
+
+  active.forEach(o => {
+    if (!added.has(o)) {
+      ordered.push(o);
+      added.add(o);
+    }
+  });
+
+  inactive.forEach(o => {
+    if (!added.has(o)) {
+      ordered.push(o);
+      added.add(o);
+    }
+  });
+
+  return ordered;
+};
 
 const MultiSelectDropdown = ({ title, options, selected, setSelected, search, setSearch, show, setShow, dropdownRef }) => (
   <div className="relative" ref={dropdownRef}>
@@ -106,89 +162,7 @@ export default function RawDataPage() {
   const categoryRef = useRef(null);
   const periodRef = useRef(null);
 
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('outlet')) setSelectedOutlets([params.get('outlet')]);
-      if (params.get('category')) setSelectedCategories([params.get('category')]);
-      if (params.get('period')) setSelectedPeriods([params.get('period')]);
-    }
-    fetchMetadata().then(() => setIsInitialized(true));
-    
-    const handleClickOutside = (event) => {
-      if (outletRef.current && !outletRef.current.contains(event.target)) setShowOutletDropdown(false);
-      if (categoryRef.current && !categoryRef.current.contains(event.target)) setShowCategoryDropdown(false);
-      if (periodRef.current && !periodRef.current.contains(event.target)) setShowPeriodDropdown(false);
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  useEffect(() => {
-    if (isInitialized) {
-      const timer = setTimeout(() => {
-        fetchData();
-      }, 300);
-      return () => clearTimeout(timer);
-    }
-  }, [selectedOutlets, selectedCategories, selectedPeriods, isInitialized]);
-
-  const sortOutletsLikeDashboard = (outletCodes, masterRows = []) => {
-    const orderMap = {};
-    const groupMap = {};
-    const statusMap = {};
-
-    masterRows.forEach(o => {
-      let groups = o.custom_groups || [];
-      if (typeof groups === 'string') {
-        try { groups = JSON.parse(groups); } catch (e) { groups = []; }
-      }
-      groupMap[o.outlet_code] = Array.isArray(groups) ? groups : [];
-      orderMap[o.outlet_code] = o.order_index ?? 9999;
-      statusMap[o.outlet_code] = o.yang_masuk !== false;
-    });
-
-    const sortedBase = [...new Set(outletCodes)].sort((a, b) => {
-      const orderA = orderMap[a] ?? 9999;
-      const orderB = orderMap[b] ?? 9999;
-      if (orderA !== orderB) return orderA - orderB;
-      return a.localeCompare(b);
-    });
-
-    const active = sortedBase.filter(o => statusMap[o] !== false);
-    const inactive = sortedBase.filter(o => statusMap[o] === false);
-
-    const groupsOrder = ['LIFESTYLE', 'SG', 'SH'];
-    const ordered = [];
-    const added = new Set();
-
-    groupsOrder.forEach(gName => {
-      active.forEach(o => {
-        if (!added.has(o) && (groupMap[o] || []).includes(gName)) {
-          ordered.push(o);
-          added.add(o);
-        }
-      });
-    });
-
-    active.forEach(o => {
-      if (!added.has(o)) {
-        ordered.push(o);
-        added.add(o);
-      }
-    });
-
-    inactive.forEach(o => {
-      if (!added.has(o)) {
-        ordered.push(o);
-        added.add(o);
-      }
-    });
-
-    return ordered;
-  };
-
-  const fetchMetadata = async () => {
+  const fetchMetadata = useCallback(async () => {
     try {
       const [outletsRes, masterRes, periodsRes] = await Promise.all([
         supabase.from('a_utilities_outlets').select('outlet_code'),
@@ -234,7 +208,30 @@ export default function RawDataPage() {
     } catch (error) {
       console.error('Error fetching metadata:', error);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (typeof window !== 'undefined') {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('outlet')) setSelectedOutlets([params.get('outlet')]);
+        if (params.get('category')) setSelectedCategories([params.get('category')]);
+        if (params.get('period')) setSelectedPeriods([params.get('period')]);
+      }
+      fetchMetadata().then(() => setIsInitialized(true));
+    }, 0);
+
+    const handleClickOutside = (event) => {
+      if (outletRef.current && !outletRef.current.contains(event.target)) setShowOutletDropdown(false);
+      if (categoryRef.current && !categoryRef.current.contains(event.target)) setShowCategoryDropdown(false);
+      if (periodRef.current && !periodRef.current.contains(event.target)) setShowPeriodDropdown(false);
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("mousedown", handleClickOutside);
+    };
+  }, [fetchMetadata]);
 
   const spvNames = useMemo(() => {
     const names = new Set();
@@ -319,7 +316,7 @@ export default function RawDataPage() {
     return availablePeriods[0] || null;
   }, [selectedPeriods, availablePeriods]);
 
-  const persistKomentar = async (outlet, period, cat, text) => {
+  const persistKomentar = useCallback(async (outlet, period, cat, text) => {
     if (!outlet || !period) return;
     const trimmed = String(text ?? '').trim();
     const catDB = `${cat}_KOMENTAR`;
@@ -345,9 +342,9 @@ export default function RawDataPage() {
       console.error('Error saving komentar:', err);
       setKomentarSaveStatus(prev => ({ ...prev, [cat]: 'error' }));
     }
-  };
+  }, []);
 
-  const flushPendingKomentar = (cat = null) => {
+  const flushPendingKomentar = useCallback((cat = null) => {
     const keys = cat ? [cat] : Object.keys(pendingSaveRef.current);
     keys.forEach(k => {
       if (komentarTimersRef.current[k]) {
@@ -360,7 +357,7 @@ export default function RawDataPage() {
         persistKomentar(pending.outlet, pending.period, k, pending.text);
       }
     });
-  };
+  }, [persistKomentar]);
 
   const handleKomentarChange = (cat, val) => {
     setKomentarDrafts(prev => ({ ...prev, [cat]: val }));
@@ -475,9 +472,7 @@ export default function RawDataPage() {
   const handlePopupAutoDb2 = async (cat) => {
     if (!activePopupOutlet || !activePopupPeriod) return;
     const tMonth = activePopupPeriod.slice(0, 7);
-    const [yy, mm] = tMonth.split('-').map(Number);
-    const prevD = new Date(yy, mm - 2, 1);
-    const cMonth = `${prevD.getFullYear()}-${String(prevD.getMonth() + 1).padStart(2, '0')}`;
+    const cMonth = shiftMonth(tMonth, -1);
 
     setPopupAutoDb2Loading(prev => ({ ...prev, [cat]: true }));
     setPopupAutoDb2Msg(prev => ({ ...prev, [cat]: '' }));
@@ -529,9 +524,7 @@ export default function RawDataPage() {
       setPopupLoading(true);
       setKomentarSaveStatus({});
       try {
-        const [yy, mm] = activePopupPeriod.slice(0, 7).split('-').map(Number);
-        const prevD = new Date(yy, mm - 2, 1);
-        const prevPeriod = `${prevD.getFullYear()}-${String(prevD.getMonth() + 1).padStart(2, '0')}-01`;
+        const prevPeriod = `${shiftMonth(activePopupPeriod, -1)}-01`;
 
         const [notesRes, prevNotesRes, m1Res, blankRes, rawRes, prevRawRes] = await Promise.all([
           supabase
@@ -661,9 +654,9 @@ export default function RawDataPage() {
       cancelled = true;
       flushPendingKomentar();
     };
-  }, [showAnalisaPopup, activePopupOutlet, activePopupPeriod, outletSpvMap]);
+  }, [showAnalisaPopup, activePopupOutlet, activePopupPeriod, outletSpvMap, flushPendingKomentar]);
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     setLoading(true);
     try {
       let query = supabase.from('a_utilities_raw').select('*');
@@ -690,7 +683,16 @@ export default function RawDataPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [selectedOutlets, selectedCategories, selectedPeriods]);
+
+  useEffect(() => {
+    if (isInitialized) {
+      const timer = setTimeout(() => {
+        fetchData();
+      }, 300);
+      return () => clearTimeout(timer);
+    }
+  }, [fetchData, isInitialized]);
 
   const exportExcel = () => {
     if (data.length === 0) return;
@@ -935,189 +937,26 @@ export default function RawDataPage() {
               </div>
             ) : (
               <>
-                {popupItems.map((item) => {
-                  const saveStat = komentarSaveStatus[item.category];
-                  const utilPic = popupUtilWaPics[item.category] || '';
-                  const outletPic = popupWaPic || activeOutletSpv || 'Tanpa PIC';
-                  return (
-                    <div key={item.category} className="bg-white rounded-xl border border-slate-200 p-3 shadow-sm">
-                      <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5 pb-1.5 border-b border-slate-100">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-black text-xs text-slate-800">{item.category}</span>
-                          {item.doneStatus && (
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
-                              DONE
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {saveStat === 'saving' && <span className="text-[10px] text-amber-600 font-semibold">Menyimpan...</span>}
-                          {saveStat === 'saved' && <span className="text-[10px] text-emerald-600 font-semibold">Tersimpan ✓</span>}
-                          {saveStat === 'error' && <span className="text-[10px] text-red-600 font-semibold">Gagal</span>}
-                          {(item.current > 0 || item.prev > 0) && (
-                            <span
-                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded tabular-nums ${
-                                item.diff > 0
-                                  ? 'bg-red-50 text-red-600 border border-red-200'
-                                  : item.diff < 0
-                                    ? 'bg-emerald-50 text-emerald-600 border border-emerald-200'
-                                    : 'bg-slate-50 text-slate-500 border border-slate-200'
-                              }`}
-                              title={`Bulan Ini: Rp ${item.current.toLocaleString('id-ID')} | Bulan Lalu: Rp ${item.prev.toLocaleString('id-ID')}`}
-                            >
-                              {item.diff > 0 ? '▲' : item.diff < 0 ? '▼' : ''} {Math.abs(item.pct).toFixed(1)}% · Rp {Math.abs(item.diff).toLocaleString('id-ID')}
-                            </span>
-                          )}
-                          {['Listrik', 'PAM', 'Gas'].includes(item.category) && (
-                            <button
-                              type="button"
-                              onClick={() => handlePopupAutoDb2(item.category)}
-                              disabled={Boolean(popupAutoDb2Loading[item.category])}
-                              className="px-1.5 py-0.5 bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-bold rounded shadow-sm flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer"
-                              title={`Auto-generate analisis ${item.category} dari DB2`}
-                            >
-                              <Wand2 className={`w-2.5 h-2.5 ${popupAutoDb2Loading[item.category] ? 'animate-spin' : ''}`} />
-                              {popupAutoDb2Loading[item.category] ? '...' : 'Auto DB2'}
-                            </button>
-                          )}
-                          <select
-                            value={utilPic}
-                            onChange={(e) => handleUtilWaPicChange(item.category, e.target.value)}
-                            className="bg-slate-50 border border-slate-200 rounded px-1.5 py-0.5 text-[10px] font-bold text-slate-700 focus:outline-none focus:border-blue-500 cursor-pointer max-w-[140px]"
-                            title={`Pilih PIC khusus ${item.category}`}
-                          >
-                            <option value="">Ikut Outlet ({outletPic})</option>
-                            {EXTRA_PICS.map(pic => (
-                              <option key={pic} value={pic}>{pic}</option>
-                            ))}
-                            {spvNames
-                              .filter(s => s !== 'Tanpa PIC' && !EXTRA_PICS.includes(s))
-                              .map(s => (
-                                <option key={s} value={s}>{s}</option>
-                              ))}
-                            <option value="Tanpa PIC">Tanpa PIC</option>
-                          </select>
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5 text-xs">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-slate-500 font-semibold min-w-[64px]">status :</span>
-                          {item.status === 'M+1' ? (
-                            <span className="px-2 py-0.5 rounded bg-pink-100 text-pink-800 border border-pink-200 font-bold text-[11px]">
-                              M+1
-                            </span>
-                          ) : item.status === 'Blank' ? (
-                            <span className="px-2 py-0.5 rounded bg-[#92D050]/40 text-slate-900 border border-[#92D050] font-bold text-[11px]">
-                              Blank
-                            </span>
-                          ) : item.status === 'normal' ? (
-                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-bold text-[11px]">
-                              normal
-                            </span>
-                          ) : (
-                            <span className="text-slate-400"></span>
-                          )}
-                        </div>
-
-                        <div className="flex items-start gap-1.5">
-                          <span className="text-slate-500 font-semibold min-w-[64px] shrink-0 pt-0.5">analisis :</span>
-                          <div className="flex-1 min-w-0">
-                            {editingPopupAnalisis?.category === item.category ? (
-                              <div className="space-y-1.5">
-                                <textarea
-                                  rows={2}
-                                  autoFocus
-                                  value={editingPopupAnalisis.text}
-                                  onChange={(e) => setEditingPopupAnalisis(prev => ({ ...prev, text: e.target.value }))}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Escape') {
-                                      setEditingPopupAnalisis(null);
-                                    } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                                      e.preventDefault();
-                                      handleSavePopupAnalisis(item.category, editingPopupAnalisis.text);
-                                    }
-                                  }}
-                                  placeholder={`Ketik analisis ${item.category}...`}
-                                  className="w-full px-2 py-1 text-xs bg-white border border-blue-400 rounded-md focus:outline-none focus:ring-1 focus:ring-blue-500 resize-y"
-                                />
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSavePopupAnalisis(item.category, editingPopupAnalisis.text)}
-                                    disabled={Boolean(popupAnalisisSaving[item.category])}
-                                    className="px-2 py-0.5 bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-bold rounded flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer"
-                                  >
-                                    <Check className="w-2.5 h-2.5" />
-                                    {popupAnalisisSaving[item.category] ? 'Menyimpan...' : 'Simpan'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setEditingPopupAnalisis(null)}
-                                    disabled={Boolean(popupAnalisisSaving[item.category])}
-                                    className="px-2 py-0.5 bg-slate-200 hover:bg-slate-300 text-slate-700 text-[10px] font-bold rounded transition-colors cursor-pointer"
-                                  >
-                                    Batal
-                                  </button>
-                                </div>
-                              </div>
-                            ) : (
-                              <div className="flex items-start justify-between gap-2">
-                                <span
-                                  onClick={() => setEditingPopupAnalisis({ category: item.category, text: item.analisis || '' })}
-                                  className={`whitespace-pre-wrap break-words flex-1 min-w-0 rounded px-1 -mx-1 transition-colors cursor-pointer hover:bg-slate-100 ${
-                                    item.analisis ? 'text-slate-700' : 'text-slate-400 italic'
-                                  }`}
-                                  title="Klik untuk edit analisis"
-                                >
-                                  {item.analisis || '(Kosong)'}
-                                </span>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => setEditingPopupAnalisis({ category: item.category, text: item.analisis || '' })}
-                                    className="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors cursor-pointer"
-                                    title="Edit analisis"
-                                  >
-                                    <Pencil className="w-3 h-3" />
-                                  </button>
-                                  {item.analisis && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleSavePopupAnalisis(item.category, '')}
-                                      disabled={Boolean(popupAnalisisSaving[item.category])}
-                                      className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors disabled:opacity-50 cursor-pointer"
-                                      title="Hapus analisis"
-                                    >
-                                      <Trash2 className="w-3 h-3" />
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            )}
-                            {popupAutoDb2Msg[item.category] && popupAutoDb2Msg[item.category] !== 'ok' && (
-                              <div className="text-[10px] text-amber-700 font-semibold mt-0.5">
-                                {popupAutoDb2Msg[item.category]}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="pt-1">
-                          <label className="text-slate-500 font-semibold block mb-1">komentar :</label>
-                          <textarea
-                            rows={2}
-                            value={komentarDrafts[item.category] ?? ''}
-                            onChange={(e) => handleKomentarChange(item.category, e.target.value)}
-                            onBlur={() => flushPendingKomentar(item.category)}
-                            placeholder={`Ketik komentar ${item.category} untuk Copy WA...`}
-                            className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-blue-500 resize-y"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
+                <StatusAnalisaCardList
+                  items={popupItems}
+                  outletWaPic={popupWaPic || activeOutletSpv || 'Tanpa PIC'}
+                  getUtilWaPic={(cat) => popupUtilWaPics[cat] || ''}
+                  extraPics={EXTRA_PICS}
+                  spvNames={spvNames}
+                  onUtilWaPicChange={handleUtilWaPicChange}
+                  saveStatusMap={komentarSaveStatus}
+                  autoDb2LoadingMap={popupAutoDb2Loading}
+                  autoDb2MsgMap={popupAutoDb2Msg}
+                  onAutoDb2={handlePopupAutoDb2}
+                  editingAnalisis={editingPopupAnalisis}
+                  setEditingAnalisis={setEditingPopupAnalisis}
+                  analisisSavingMap={popupAnalisisSaving}
+                  onSaveAnalisis={handleSavePopupAnalisis}
+                  getKomentarValue={(item) => komentarDrafts[item.category] ?? ''}
+                  onKomentarChange={handleKomentarChange}
+                  onKomentarBlur={flushPendingKomentar}
+                  gridClassName="space-y-3"
+                />
 
                 {popupSummaryNote && (
                   <div className="bg-amber-50 rounded-xl border border-amber-200 p-3 text-xs">

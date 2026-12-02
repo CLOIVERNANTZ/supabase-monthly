@@ -1,21 +1,20 @@
 "use client";
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 import { Trash2, AlertTriangle, Search, CheckCircle2, ShieldAlert } from 'lucide-react';
+import { getCurrentYearMonth } from '@/utils/dateFormatter';
 
 export default function PerubahanDataPage() {
   const [selectedMonth, setSelectedMonth] = useState('');
   const [selectedGroup, setSelectedGroup] = useState('ALL');
   
   useEffect(() => {
-    const savedTarget = localStorage.getItem('preferred_target_month');
-    if (savedTarget) {
-      setSelectedMonth(savedTarget);
-    } else {
-      const now = new Date();
-      setSelectedMonth(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
-    }
+    const timer = setTimeout(() => {
+      const savedTarget = localStorage.getItem('preferred_target_month');
+      setSelectedMonth(savedTarget || getCurrentYearMonth());
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
   const [stats, setStats] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -27,7 +26,7 @@ export default function PerubahanDataPage() {
   
   const groups = ['ALL', 'LIFESTYLE', 'SG', 'SH', 'OTHERS'];
 
-  const fetchMonthStats = async (month, group) => {
+  const fetchMonthStats = useCallback(async (month, group) => {
     if (!month) {
       setStats(null);
       return;
@@ -76,11 +75,12 @@ export default function PerubahanDataPage() {
         return;
       }
 
-      // If there's data, fetch it to calculate sum
+      // If there's data, fetch it to calculate sum (explicit limit avoids PostgREST 1000-row cap)
       let dataQuery = supabase
         .from('a_utilities_raw')
         .select('debit_amount, credit_amount')
-        .eq('upload_month', formattedMonth);
+        .eq('upload_month', formattedMonth)
+        .limit(50000);
         
       if (outletCodes) dataQuery = dataQuery.in('outlet_code', outletCodes);
         
@@ -99,11 +99,15 @@ export default function PerubahanDataPage() {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchMonthStats(selectedMonth, selectedGroup);
-  }, [selectedMonth, selectedGroup]);
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) fetchMonthStats(selectedMonth, selectedGroup);
+    });
+    return () => { cancelled = true; };
+  }, [selectedMonth, selectedGroup, fetchMonthStats]);
 
   const handleDelete = async () => {
     if (!selectedMonth || !stats || stats.count === 0) return;

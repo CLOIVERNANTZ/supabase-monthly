@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 import { Settings, MapPin, Hash, Plus, Check, UploadCloud, X } from 'lucide-react';
 import * as XLSX from 'xlsx';
@@ -25,11 +25,7 @@ export default function MasterData() {
   const [dropTargetIndex, setDropTargetIndex] = useState(null);
   const [editOrderIndex, setEditOrderIndex] = useState({});
 
-  useEffect(() => {
-    fetchData();
-  }, [activeTab]);
-
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     setLoading(true);
     try {
       if (activeTab === 'outlet') {
@@ -41,19 +37,27 @@ export default function MasterData() {
         const { data } = await supabase.from('a_master_coa').select('*').order('category');
         setCoas(data || []);
       } else if (activeTab === 'blank') {
-        const { data } = await supabase.from('a_utilities_master_blank').select('*').order('outlet_code');
-        setBlanks(data || []);
-        if (outlets.length === 0) {
-          const { data: out } = await supabase.from('a_master_outlet').select('*').order('outlet_code');
-          setOutlets(out || []);
-        }
+        const [{ data: blanksData }, { data: outData }] = await Promise.all([
+          supabase.from('a_utilities_master_blank').select('*').order('outlet_code'),
+          supabase.from('a_master_outlet').select('*').order('outlet_code'),
+        ]);
+        setBlanks(blanksData || []);
+        setOutlets(outData || []);
       }
     } catch (err) {
       console.error(err);
     } finally {
       setLoading(false);
     }
-  };
+  }, [activeTab]);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) fetchData();
+    });
+    return () => { cancelled = true; };
+  }, [fetchData]);
 
   const showMsg = (text, type = 'success') => {
     setMessage({ text, type });

@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
 import { X, Search } from 'lucide-react';
+import { getCurrentYearMonth } from '@/utils/dateFormatter';
 
 const formatCurrency = (amount) => {
   return new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR' }).format(amount);
@@ -13,14 +14,11 @@ export default function CountPage() {
   const [notes, setNotes] = useState({});
   
   useEffect(() => {
-    const savedTarget = localStorage.getItem('preferred_target_month');
-    if (savedTarget) {
-      setTargetMonth(savedTarget);
-    } else {
-      const now = new Date();
-      const currentMonthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-      setTargetMonth(currentMonthStr);
-    }
+    const timer = setTimeout(() => {
+      const savedTarget = localStorage.getItem('preferred_target_month');
+      setTargetMonth(savedTarget || getCurrentYearMonth());
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
   const [loading, setLoading] = useState(false);
   const [groupedData, setGroupedData] = useState([]);

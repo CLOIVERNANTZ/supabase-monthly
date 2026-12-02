@@ -23,6 +23,53 @@ const generateSearchPeriods = (targetYear) => {
 };
 
 const DEFAULT_COLORS = ['#3b82f6', '#10b981', '#ef4444', '#f59e0b', '#8b5cf6', '#06b6d4', '#ec4899'];
+const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
+const formatCurrencyValue = (val) => new Intl.NumberFormat('id-ID', {
+  style: 'currency',
+  currency: 'IDR',
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 0
+}).format(val || 0);
+
+const formatNumberValue = (val) => (val || 0).toLocaleString('id-ID');
+
+const CustomGrafikTooltip = ({ active, payload, label }) => {
+  if (active && payload && payload.length) {
+    return (
+      <div className="bg-slate-900 text-white p-4 rounded-lg shadow-xl text-xs min-w-[200px]">
+        <p className="font-bold mb-2 pb-2 border-b border-slate-700">{label}</p>
+        {payload.map((entry, index) => {
+           const key = entry.dataKey;
+           const parts = key.split('_');
+           const util = parts.slice(0, -1).join('_');
+           const metric = parts[parts.length - 1];
+           
+           const monthData = entry.payload;
+           const dispVal = monthData ? monthData[`${util}_${metric}_display`] : null;
+
+           let formattedVal = dispVal;
+           if (!formattedVal) {
+             if (metric === 'total' || metric === 'tarif') formattedVal = formatCurrencyValue(entry.value);
+             else if (metric === 'usage') formattedVal = formatNumberValue(entry.value);
+           }
+
+           return (
+             <div key={index} className="flex items-center gap-2 my-1">
+               <span 
+                 className="w-2 h-2 rounded-full flex-shrink-0" 
+                 style={{ backgroundColor: entry.color }}
+               ></span>
+               <span className="font-semibold text-slate-300">{util} - {metric === 'total' ? 'Total (Rp)' : metric === 'usage' ? 'Usage' : 'Tarif'}:</span>
+               <span className="ml-auto text-right font-mono">{formattedVal}</span>
+             </div>
+           );
+        })}
+      </div>
+    );
+  }
+  return null;
+};
 const KNOWN_COLORS = {
   'UEL': '#3b82f6', // Blue
   'UWT': '#10b981', // Green
@@ -287,10 +334,10 @@ export default function GrafikDB2({ selectedOutlets = [], outletLabel = '', targ
     );
   };
 
-  const monthLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+  const monthLabels = MONTH_LABELS;
 
   const { chartData, summary } = useMemo(() => {
-    const aggregated = monthLabels.map(month => ({ name: month }));
+    const aggregated = MONTH_LABELS.map(month => ({ name: month }));
     
     // Initialize structure
     availableUtils.forEach(util => {
@@ -390,20 +437,13 @@ export default function GrafikDB2({ selectedOutlets = [], outletLabel = '', targ
             ytd: ytdTotal,
             avg: avgMonthly,
             highestValue: maxMonthValue > 0 ? maxMonthValue : 0,
-            highestMonth: maxMonthIdx >= 0 ? monthLabels[maxMonthIdx] : '-',
+            highestMonth: maxMonthIdx >= 0 ? MONTH_LABELS[maxMonthIdx] : '-',
             activeMonths: activeMonthsCount
         }
     };
-  }, [rawData, selectedUtils]);
+  }, [rawData, selectedUtils, availableUtils]);
 
-  const formatCurrency = (val) => {
-    return new Intl.NumberFormat('id-ID', {
-      style: 'currency',
-      currency: 'IDR',
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0
-    }).format(val || 0);
-  };
+  const formatCurrency = formatCurrencyValue;
 
   const formatShortRp = (val) => {
     if (val === 0) return '0';
@@ -412,9 +452,7 @@ export default function GrafikDB2({ selectedOutlets = [], outletLabel = '', targ
     return `${val.toLocaleString('id-ID')}`;
   };
 
-  const formatNumber = (val) => {
-    return (val || 0).toLocaleString('id-ID');
-  };
+  const formatNumber = formatNumberValue;
 
   const handleExportPNG = () => {
     if (!selectedUtils.length || !selectedMetrics.length) return;
@@ -728,43 +766,6 @@ export default function GrafikDB2({ selectedOutlets = [], outletLabel = '', targ
   // Render main utils explicitly so they always appear as checkboxes
   const visibleUtilsToRender = MAIN_UTILS;
 
-  const CustomTooltip = ({ active, payload, label }) => {
-    if (active && payload && payload.length) {
-      return (
-        <div className="bg-slate-900 text-white p-4 rounded-lg shadow-xl text-xs min-w-[200px]">
-          <p className="font-bold mb-2 pb-2 border-b border-slate-700">{label}</p>
-          {payload.map((entry, index) => {
-             const key = entry.dataKey;
-             const parts = key.split('_');
-             const util = parts.slice(0, -1).join('_');
-             const metric = parts[parts.length - 1];
-             
-             const monthData = entry.payload;
-             const dispVal = monthData ? monthData[`${util}_${metric}_display`] : null;
-
-             let formattedVal = dispVal;
-             if (!formattedVal) {
-               if (metric === 'total' || metric === 'tarif') formattedVal = formatCurrency(entry.value);
-               else if (metric === 'usage') formattedVal = formatNumber(entry.value);
-             }
-
-             return (
-               <div key={index} className="flex items-center gap-2 my-1">
-                 <span 
-                   className="w-2 h-2 rounded-full flex-shrink-0" 
-                   style={{ backgroundColor: entry.color }}
-                 ></span>
-                 <span className="font-semibold text-slate-300">{util} - {metric === 'total' ? 'Total (Rp)' : metric === 'usage' ? 'Usage' : 'Tarif'}:</span>
-                 <span className="ml-auto text-right font-mono">{formattedVal}</span>
-               </div>
-             );
-          })}
-        </div>
-      );
-    }
-    return null;
-  };
-
   return (
     <div className="w-full mt-8 p-6 bg-white rounded-xl shadow-sm border border-slate-200 font-sans">
       
@@ -887,12 +888,12 @@ export default function GrafikDB2({ selectedOutlets = [], outletLabel = '', targ
           {debugRow.dataLength === 0 && (
             <p className="text-sm text-red-600 mt-4 font-semibold">
               âš ï¸ Peringatan: Bahkan ketika kita tidak memakai filter apa-apa, Supabase mengembalikan 0 baris data!
-              Ini berarti antara tabel "payments" memang benar-benar kosong di database, ATAU Policy RLS "Izinkan Read Payments" Anda memiliki aturan bersyarat (klausa USING) yang diam-diam menyembunyikan datanya dari pengguna anonim.
+              Ini berarti antara tabel &quot;payments&quot; memang benar-benar kosong di database, ATAU Policy RLS &quot;Izinkan Read Payments&quot; Anda memiliki aturan bersyarat (klausa USING) yang diam-diam menyembunyikan datanya dari pengguna anonim.
             </p>
           )}
           {debugRow.dataLength > 0 && (
             <p className="text-sm text-amber-700 mt-4">
-              <b>Solusi:</b> Perhatikan bagian <code>"outlet"</code> pada contoh data di atas. Samakan teks tersebut ke dalam menu <b>Master Data -&gt; Nama DB 2</b> agar filternya cocok!
+              <b>Solusi:</b> Perhatikan bagian <code>&quot;outlet&quot;</code> pada contoh data di atas. Samakan teks tersebut ke dalam menu <b>Master Data -&gt; Nama DB 2</b> agar filternya cocok!
             </p>
           )}
         </div>
@@ -1029,7 +1030,7 @@ export default function GrafikDB2({ selectedOutlets = [], outletLabel = '', targ
                   />
                 )}
 
-                <Tooltip content={<CustomTooltip />} />
+                <Tooltip content={<CustomGrafikTooltip />} />
                 
                 <Legend 
                   verticalAlign="top" 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 import { History, ArrowRight, ArrowDown, ArrowUp, Calendar, Filter } from 'lucide-react';
 
@@ -12,7 +12,7 @@ export default function RiwayatRevisiPage() {
   
   const groups = ['ALL', 'VC', 'SH', 'SG', 'SP', 'PK', 'IS', 'BB', 'NG', 'SM'];
 
-  const fetchLogs = async () => {
+  const fetchLogs = useCallback(async () => {
     setIsLoading(true);
     try {
       let query = supabase
@@ -37,11 +37,15 @@ export default function RiwayatRevisiPage() {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [filterMonth, filterGroup]);
 
   useEffect(() => {
-    fetchLogs();
-  }, [filterMonth, filterGroup]);
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) fetchLogs();
+    });
+    return () => { cancelled = true; };
+  }, [fetchLogs]);
 
   const formatCurrency = (amount) => {
     return new Intl.NumberFormat('id-ID', {
@@ -69,7 +73,7 @@ export default function RiwayatRevisiPage() {
         </div>
         
         <p className="text-slate-500 mb-8 max-w-3xl">
-          Halaman ini mencatat semua jejak revisi yang terjadi saat Anda melakukan "Smart Replace & Upload". Anda dapat melacak perubahan nominal secara spesifik, misalnya listrik yang awalnya 7 juta kemudian di-upload ulang menjadi 5 juta.
+          Halaman ini mencatat semua jejak revisi yang terjadi saat Anda melakukan &quot;Smart Replace &amp; Upload&quot;. Anda dapat melacak perubahan nominal secara spesifik, misalnya listrik yang awalnya 7 juta kemudian di-upload ulang menjadi 5 juta.
         </p>
 
         {/* Filters */}

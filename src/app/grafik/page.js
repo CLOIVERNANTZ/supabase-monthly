@@ -1,11 +1,13 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 import { ComposedChart, Bar, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer } from 'recharts';
 import { TrendingUp, Search, Check } from 'lucide-react';
 import { formatUIDate } from '@/utils/dateFormatter';
 import GrafikDB2 from './GrafikDB2';
+
+const GRAFIK_CATEGORIES = ['Listrik', 'PAM', 'Gas', 'Telp', 'Internet'];
 
 export default function GrafikPage() {
   const [targetYear, setTargetYear] = useState('');
@@ -17,27 +19,27 @@ export default function GrafikPage() {
   const [selectedOutlets, setSelectedOutlets] = useState([]);
   const [outletSearch, setOutletSearch] = useState('');
   const [showOutletDropdown, setShowOutletDropdown] = useState(false);
-  const categories = ['Listrik', 'PAM', 'Gas', 'Telp', 'Internet'];
-  const [selectedUtilities, setSelectedUtilities] = useState(categories);
+  const categories = GRAFIK_CATEGORIES;
+  const [selectedUtilities, setSelectedUtilities] = useState(GRAFIK_CATEGORIES);
   const [activeLines, setActiveLines] = useState({}); // { [outlet]: 'category' }
   const [db2Mappings, setDb2Mappings] = useState({}); // { outlet_code: mapping_db2 }
   
   const dropdownRef = useRef(null);
 
   useEffect(() => {
-    let initialYear = new Date().getFullYear().toString();
-    const savedYear = localStorage.getItem('preferred_target_year');
-    if (savedYear) {
-      initialYear = savedYear;
-    }
-    
-    let initialOutlets = [];
-    if (typeof window !== 'undefined') {
+    const timer = setTimeout(() => {
+      let initialYear = new Date().getFullYear().toString();
+      const savedYear = localStorage.getItem('preferred_target_year');
+      if (savedYear) {
+        initialYear = savedYear;
+      }
+
+      let initialOutlets = [];
       const savedOutlets = localStorage.getItem('preferred_grafik_outlets');
       if (savedOutlets) {
         try { initialOutlets = JSON.parse(savedOutlets); } catch(e){}
       }
-      
+
       const params = new URLSearchParams(window.location.search);
       if (params.get('year')) {
         initialYear = params.get('year');
@@ -47,24 +49,50 @@ export default function GrafikPage() {
         localStorage.setItem('preferred_grafik_outlets', JSON.stringify(initialOutlets));
       }
       if (params.get('category')) setSelectedUtilities([params.get('category')]);
-    }
-    setTargetYear(initialYear);
-    setSelectedOutlets(initialOutlets);
-    
+      setTargetYear(initialYear);
+      setSelectedOutlets(initialOutlets);
+    }, 0);
+
     const handleClickOutside = (event) => {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
         setShowOutletDropdown(false);
       }
     };
     document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("mousedown", handleClickOutside);
+    };
   }, []);
 
-  useEffect(() => {
-    fetchGrafikData();
-  }, [targetYear, selectedOutlets]);
+  const processData = useCallback((rawData, currentSelection) => {
+    const structuredData = {};
+    
+    currentSelection.forEach(outlet => {
+      const outletDataByMonth = {};
+      
+      for (let m = 1; m <= 12; m++) {
+        // Create an array of months 'Jan', 'Feb', etc
+        const d = new Date(2020, m - 1, 1); // Fixed year to avoid timezone issues
+        const monthName = d.toLocaleString('id-ID', { month: 'short' });
+        outletDataByMonth[m] = { month: monthName, sort: m };
+        GRAFIK_CATEGORIES.forEach(cat => outletDataByMonth[m][cat] = 0);
+      }
+      
+      const outletRawData = rawData.filter(d => d.outlet_code === outlet);
+      outletRawData.forEach(d => {
+        if (!GRAFIK_CATEGORIES.includes(d.category)) return;
+        const m = parseInt(d.upload_month.split('-')[1], 10);
+        outletDataByMonth[m][d.category] += (d.debit_amount - d.credit_amount);
+      });
+      
+      structuredData[outlet] = Object.values(outletDataByMonth).sort((a,b) => a.sort - b.sort);
+    });
+    
+    setData(structuredData);
+  }, []);
 
-  const fetchGrafikData = async () => {
+  const fetchGrafikData = useCallback(async () => {
     if (!targetYear) return;
     setLoading(true);
     try {
@@ -81,8 +109,6 @@ export default function GrafikPage() {
       setOutlets(uniqueOutlets);
       
       let currentSelection = selectedOutlets;
-      
-
       
       if (currentSelection.length === 0) {
         setLoading(false);
@@ -120,38 +146,15 @@ export default function GrafikPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [targetYear, selectedOutlets, processData]);
 
-  // Removed "FCU (WATER CHILLER)" from chart rendering as requested
-
-  // Removed "FCU (WATER CHILLER)" from chart rendering as requested
-
-  const processData = (rawData, currentSelection) => {
-    const structuredData = {};
-    
-    currentSelection.forEach(outlet => {
-      const outletDataByMonth = {};
-      
-      for (let m = 1; m <= 12; m++) {
-        // Create an array of months 'Jan', 'Feb', etc
-        const d = new Date(2020, m - 1, 1); // Fixed year to avoid timezone issues
-        const monthName = d.toLocaleString('id-ID', { month: 'short' });
-        outletDataByMonth[m] = { month: monthName, sort: m };
-        categories.forEach(cat => outletDataByMonth[m][cat] = 0);
-      }
-      
-      const outletRawData = rawData.filter(d => d.outlet_code === outlet);
-      outletRawData.forEach(d => {
-        if (!categories.includes(d.category)) return;
-        const m = parseInt(d.upload_month.split('-')[1], 10);
-        outletDataByMonth[m][d.category] += (d.debit_amount - d.credit_amount);
-      });
-      
-      structuredData[outlet] = Object.values(outletDataByMonth).sort((a,b) => a.sort - b.sort);
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) fetchGrafikData();
     });
-    
-    setData(structuredData);
-  };
+    return () => { cancelled = true; };
+  }, [fetchGrafikData]);
 
   return (
     <div className="space-y-6">

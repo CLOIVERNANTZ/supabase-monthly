@@ -1,12 +1,27 @@
 "use client";
 
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 import { supabase2 } from '@/lib/supabase2';
-import { Download, Check, X, MessageSquare, AlertTriangle, Wand2, Copy, ChevronLeft, ChevronRight, FileText, Pencil, Trash2 } from 'lucide-react';
+import { Download, Check, X, MessageSquare, AlertTriangle, Wand2, Copy, ChevronLeft, ChevronRight, FileText } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { formatUIDate } from '@/utils/dateFormatter';
+import { formatUIDate, shiftMonth, getCurrentYearMonth } from '@/utils/dateFormatter';
 import { generateAutoDb2Note, normalizePeriode, parseNum } from '@/utils/autoNoteDb2';
+import StatusAnalisaCardList from '@/components/StatusAnalisaCardList';
+
+const ANALISA_CATEGORIES = ['Listrik', 'PAM', 'Gas', 'FCU (WATER CHILLER)', 'Telp', 'Internet'];
+
+const buildDrilldownMonths = (targetMonth, compareMonth, includeNext, nextTargetMonth, customM) => {
+  const list = [];
+  const addUnique = (m) => {
+    if (m && !list.includes(m)) list.push(m);
+  };
+  addUnique(targetMonth);
+  addUnique(compareMonth);
+  if (includeNext && nextTargetMonth) addUnique(nextTargetMonth);
+  if (customM) addUnique(customM);
+  return list.sort((a, b) => b.localeCompare(a));
+};
 
 export default function AnalisaPage() {
   const [targetMonth, setTargetMonth] = useState('');
@@ -61,51 +76,52 @@ export default function AnalisaPage() {
   const drillRequestIdRef = useRef(0);
 
   useEffect(() => {
-    const now = new Date();
-    let currentMonthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-    let targetD = new Date(now.getFullYear(), now.getMonth(), 1);
-    
-    if (typeof window !== 'undefined') {
+    const timer = setTimeout(() => {
+      let currentMonthStr = getCurrentYearMonth();
+      const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      const outlet = params?.get('outlet');
+      if (outlet) setUrlOutlet(outlet);
+
+      const monthParam = params?.get('month');
       const savedTarget = localStorage.getItem('preferred_target_month');
-      const savedCompare = localStorage.getItem('preferred_compare_month');
-      if (savedTarget) currentMonthStr = savedTarget;
-      
-      const params = new URLSearchParams(window.location.search);
-      const outlet = params.get('outlet');
-      if (outlet) {
-         setUrlOutlet(outlet);
-      }
-      const monthParam = params.get('month');
       if (monthParam) {
         currentMonthStr = monthParam;
+      } else if (savedTarget) {
+        currentMonthStr = savedTarget;
       }
-      
-      const [y, m] = currentMonthStr.split('-');
-      targetD = new Date(parseInt(y), parseInt(m) - 1, 1);
-      
-      if (savedCompare && !monthParam) {
-        // If we have a saved compare month and aren't forcing via URL, use it
-        // We'll set it at the end
+
+      let prevMonthStr = shiftMonth(currentMonthStr, -1);
+      if (!monthParam) {
+        const savedCompare = localStorage.getItem('preferred_compare_month');
+        if (savedCompare) prevMonthStr = savedCompare;
       }
-    }
-    
-    const prevDate = new Date(targetD.getFullYear(), targetD.getMonth() - 1, 1);
-    let prevMonthStr = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
-    
-    if (typeof window !== 'undefined' && !new URLSearchParams(window.location.search).get('month')) {
-      const savedCompare = localStorage.getItem('preferred_compare_month');
-      if (savedCompare) prevMonthStr = savedCompare;
-    }
-    
-    setTargetMonth(currentMonthStr);
-    setCompareMonth(prevMonthStr);
+
+      setTargetMonth(currentMonthStr);
+      setCompareMonth(prevMonthStr);
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
-  useEffect(() => {
-    fetchData();
-  }, [targetMonth, compareMonth]);
+  const categories = ANALISA_CATEGORIES;
 
-  const fetchData = async () => {
+  const processData = useCallback((targetData, compareDataList) => {
+    const outlets = [...new Set([...targetData.map(d => d.outlet_code), ...compareDataList.map(d => d.outlet_code)])].sort();
+    
+    const processed = outlets.map(outlet => {
+      const row = { Outlet: outlet };
+      ANALISA_CATEGORIES.forEach(cat => {
+        const tAmt = targetData.filter(d => d.outlet_code === outlet && d.category === cat).reduce((sum, d) => sum + d.debit_amount - d.credit_amount, 0);
+        const cAmt = compareDataList.filter(d => d.outlet_code === outlet && d.category === cat).reduce((sum, d) => sum + d.debit_amount - d.credit_amount, 0);
+        row[cat] = tAmt;
+        row[`${cat}_prev`] = cAmt;
+        row[`${cat}_diff`] = tAmt - cAmt;
+      });
+      return row;
+    });
+    setData(processed);
+  }, []);
+
+  const fetchData = useCallback(async () => {
     if (!targetMonth || !compareMonth) return;
     setLoading(true);
     try {
@@ -185,26 +201,15 @@ export default function AnalisaPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [targetMonth, compareMonth, processData]);
 
-  const categories = ['Listrik', 'PAM', 'Gas', 'FCU (WATER CHILLER)', 'Telp', 'Internet'];
-
-  const processData = (targetData, compareDataList) => {
-    const outlets = [...new Set([...targetData.map(d => d.outlet_code), ...compareDataList.map(d => d.outlet_code)])].sort();
-    
-    const processed = outlets.map(outlet => {
-      const row = { Outlet: outlet };
-      categories.forEach(cat => {
-        const tAmt = targetData.filter(d => d.outlet_code === outlet && d.category === cat).reduce((sum, d) => sum + d.debit_amount - d.credit_amount, 0);
-        const cAmt = compareDataList.filter(d => d.outlet_code === outlet && d.category === cat).reduce((sum, d) => sum + d.debit_amount - d.credit_amount, 0);
-        row[cat] = tAmt;
-        row[`${cat}_prev`] = cAmt;
-        row[`${cat}_diff`] = tAmt - cAmt;
-      });
-      return row;
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) fetchData();
     });
-    setData(processed);
-  };
+    return () => { cancelled = true; };
+  }, [fetchData]);
 
   const isAlert = (diff, prevAmt) => {
     if (diff > 1000000) return true;
@@ -434,28 +439,10 @@ export default function AnalisaPage() {
     }, 600);
   };
 
-  const nextTargetMonth = useMemo(() => {
-    if (!targetMonth) return '';
-    const [y, m] = targetMonth.split('-').map(Number);
-    if (!y || !m) return '';
-    const d = new Date(y, m, 1);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-  }, [targetMonth]);
-
-  const computeDrilldownMonths = (includeNext = rawIncludeNextMonth, customM = rawCustomMonth) => {
-    const list = [];
-    const addUnique = (m) => {
-      if (m && !list.includes(m)) list.push(m);
-    };
-    addUnique(targetMonth);
-    addUnique(compareMonth);
-    if (includeNext && nextTargetMonth) addUnique(nextTargetMonth);
-    if (customM) addUnique(customM);
-    return list.sort((a, b) => b.localeCompare(a));
-  };
+  const nextTargetMonth = useMemo(() => shiftMonth(targetMonth, 1), [targetMonth]);
 
   const activeRawMonths = useMemo(
-    () => computeDrilldownMonths(rawIncludeNextMonth, rawCustomMonth),
+    () => buildDrilldownMonths(targetMonth, compareMonth, rawIncludeNextMonth, nextTargetMonth, rawCustomMonth),
     [targetMonth, compareMonth, rawIncludeNextMonth, nextTargetMonth, rawCustomMonth]
   );
 
@@ -463,7 +450,7 @@ export default function AnalisaPage() {
     const reqId = ++drillRequestIdRef.current;
     setDrillLoading(true);
     try {
-      const monthKeys = computeDrilldownMonths(includeNext, customM);
+      const monthKeys = buildDrilldownMonths(targetMonth, compareMonth, includeNext, nextTargetMonth, customM);
       const months = monthKeys.map(m => `${m}-01`);
       const { data: rawData, error } = await supabase.from('a_utilities_raw')
         .select('*')
@@ -516,7 +503,7 @@ export default function AnalisaPage() {
     const list = [];
     data.forEach(row => {
       if (urlOutlet && row.Outlet !== urlOutlet) return;
-      categories.forEach(cat => {
+      ANALISA_CATEGORIES.forEach(cat => {
         const diff = row[`${cat}_diff`] || 0;
         const prev = row[`${cat}_prev`] || 0;
         const current = row[cat] || 0;
@@ -526,7 +513,7 @@ export default function AnalisaPage() {
       });
     });
     return list;
-  }, [data]);
+  }, [data, urlOutlet]);
   
   const groupedAnomalies = useMemo(() => {
     const groups = {};
@@ -612,9 +599,9 @@ export default function AnalisaPage() {
     const blankOutlets = new Set();
     data.forEach(row => {
       if (urlOutlet && row.Outlet !== urlOutlet) return;
-      const hasSomeData = categories.some(cat => (row[cat] || 0) > 0);
+      const hasSomeData = ANALISA_CATEGORIES.some(cat => (row[cat] || 0) > 0);
       if (!hasSomeData) { blankOutlets.add(row.Outlet.trim().toUpperCase()); return; }
-      categories.forEach(cat => {
+      ANALISA_CATEGORIES.forEach(cat => {
         if ((row[`${cat}_prev`] || 0) > 0 && (row[cat] || 0) === 0) {
           blankOutlets.add(row.Outlet.trim().toUpperCase());
         }
@@ -701,7 +688,7 @@ export default function AnalisaPage() {
       if (!val || !String(val).trim()) return;
       if (!key.endsWith('_KOMENTAR')) return;
       const withoutSuffix = key.slice(0, -'_KOMENTAR'.length);
-      const matchedCat = categories.find(c => withoutSuffix.endsWith(`_${c}`));
+      const matchedCat = ANALISA_CATEGORIES.find(c => withoutSuffix.endsWith(`_${c}`));
       if (!matchedCat) return;
       const outletCode = withoutSuffix.slice(0, -(matchedCat.length + 1));
       if (!outletCode || outletCode === '__COPY_WA__') return;
@@ -739,7 +726,7 @@ export default function AnalisaPage() {
     const groups = Object.entries(personOutletMap).map(([person, outletsObj]) => {
       const outlets = Object.values(outletsObj).map(o => ({
         ...o,
-        items: o.items.sort((a, b) => categories.indexOf(a.category) - categories.indexOf(b.category)),
+        items: o.items.sort((a, b) => ANALISA_CATEGORIES.indexOf(a.category) - ANALISA_CATEGORIES.indexOf(b.category)),
       }));
       outlets.sort((a, b) => a.outlet.localeCompare(b.outlet));
       const isDone = notes[`__COPY_WA___COPYWA_DONE_${person}`] === 'DONE';
@@ -2233,207 +2220,28 @@ export default function AnalisaPage() {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      {drilldownAnalisaItems.map((item) => {
-                        const saveStat = modalKomentarStatus[item.category];
-                        const isActiveCat = item.category === drilldownTarget.category;
-                        const utilWaPic = notes[`${activeOutlet}_${item.category}_WA_PIC`] || '';
-                        return (
-                          <div
-                            key={item.category}
-                            className={`bg-white rounded-xl border p-3 shadow-sm ${
-                              isActiveCat ? 'border-blue-400 ring-1 ring-blue-200' : 'border-slate-200'
-                            }`}
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 pb-1.5 border-b border-slate-100">
-                              <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => handleAnomalyClick(activeOutlet, item.category, drilldownTarget.spvName)}
-                                  className="flex items-center gap-1.5 font-black text-xs text-slate-800 hover:text-blue-600 transition-colors cursor-pointer"
-                                  title={`Tampilkan Raw Data ${item.category} (bulan current & lalu)`}
-                                >
-                                  <span className="underline decoration-dotted underline-offset-2">{item.category}</span>
-                                  <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${isActiveCat ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-500'}`}>
-                                    {isActiveCat ? 'Raw Aktif' : 'Lihat Raw'}
-                                  </span>
-                                </button>
-                                {item.doneStatus && (
-                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
-                                    DONE
-                                  </span>
-                                )}
-                              </div>
-
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {saveStat === 'saving' && <span className="text-[10px] text-amber-600 font-semibold">Menyimpan...</span>}
-                                {saveStat === 'saved' && <span className="text-[10px] text-emerald-600 font-semibold">Tersimpan ✓</span>}
-                                {saveStat === 'error' && <span className="text-[10px] text-red-600 font-semibold">Gagal</span>}
-                                {(item.current > 0 || item.prev > 0) && (
-                                  <span
-                                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded tabular-nums ${
-                                      item.diff > 0
-                                        ? 'bg-red-50 text-red-600 border border-red-200'
-                                        : item.diff < 0
-                                          ? 'bg-emerald-50 text-emerald-600 border border-emerald-200'
-                                          : 'bg-slate-50 text-slate-500 border border-slate-200'
-                                    }`}
-                                    title={`Bulan Ini: Rp ${item.current.toLocaleString('id-ID')} | Bulan Lalu: Rp ${item.prev.toLocaleString('id-ID')}`}
-                                  >
-                                    {item.diff > 0 ? '▲' : item.diff < 0 ? '▼' : ''} {Math.abs(item.pct).toFixed(1)}% · Rp {Math.abs(item.diff).toLocaleString('id-ID')}
-                                  </span>
-                                )}
-                                {['Listrik', 'PAM', 'Gas'].includes(item.category) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleModalAutoDb2(activeOutlet, item.category)}
-                                    disabled={Boolean(modalAutoDb2Loading[item.category])}
-                                    className="px-2 py-0.5 bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-bold rounded shadow-sm flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer"
-                                    title={`Auto-generate analisis ${item.category} dari DB2`}
-                                  >
-                                    <Wand2 className={`w-3 h-3 ${modalAutoDb2Loading[item.category] ? 'animate-spin' : ''}`} />
-                                    {modalAutoDb2Loading[item.category] ? '...' : 'Auto DB2'}
-                                  </button>
-                                )}
-                                <select
-                                  value={utilWaPic}
-                                  onChange={(e) => handleChangeUtilWaPicInAnalisa(activeOutlet, item.category, e.target.value)}
-                                  className="bg-slate-50 border border-slate-200 rounded-md px-2 py-0.5 text-[11px] font-bold text-slate-700 focus:outline-none focus:border-blue-500 cursor-pointer"
-                                  title={`Pilih PIC khusus ${item.category}`}
-                                >
-                                  <option value="">Ikut Outlet ({currentWaPic})</option>
-                                  {EXTRA_PICS.map(pic => (
-                                    <option key={pic} value={pic}>{pic}</option>
-                                  ))}
-                                  {spvDropdownNames
-                                    .filter(s => s !== 'Tanpa PIC' && !EXTRA_PICS.includes(s))
-                                    .map(s => (
-                                      <option key={s} value={s}>{s}</option>
-                                    ))}
-                                  <option value="Tanpa PIC">Tanpa PIC</option>
-                                </select>
-                              </div>
-                            </div>
-
-                            <div className="space-y-1.5 text-xs">
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-slate-500 font-semibold min-w-[64px]">status :</span>
-                                {item.status === 'M+1' ? (
-                                  <span className="px-2 py-0.5 rounded bg-pink-100 text-pink-800 border border-pink-200 font-bold text-[11px]">
-                                    M+1
-                                  </span>
-                                ) : item.status === 'Blank' ? (
-                                  <span className="px-2 py-0.5 rounded bg-[#92D050]/40 text-slate-900 border border-[#92D050] font-bold text-[11px]">
-                                    Blank
-                                  </span>
-                                ) : item.status === 'normal' ? (
-                                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-bold text-[11px]">
-                                    normal
-                                  </span>
-                                ) : (
-                                  <span className="text-slate-400"></span>
-                                )}
-                              </div>
-
-                              <div className="flex items-start gap-1.5">
-                                <span className="text-slate-500 font-semibold min-w-[64px] shrink-0 pt-0.5">analisis :</span>
-                                <div className="flex-1 min-w-0">
-                                  {editingModalAnalisis?.category === item.category ? (
-                                    <div className="space-y-1.5">
-                                      <textarea
-                                        rows={2}
-                                        autoFocus
-                                        value={editingModalAnalisis.text}
-                                        onChange={(e) => setEditingModalAnalisis(prev => ({ ...prev, text: e.target.value }))}
-                                        onKeyDown={(e) => {
-                                          if (e.key === 'Escape') {
-                                            setEditingModalAnalisis(null);
-                                          } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                                            e.preventDefault();
-                                            handleSaveModalAnalisis(activeOutlet, item.category, editingModalAnalisis.text);
-                                          }
-                                        }}
-                                        placeholder={`Ketik analisis ${item.category}...`}
-                                        className="w-full px-2 py-1 text-xs bg-white border border-blue-400 rounded-md focus:outline-none focus:ring-1 focus:ring-blue-500 resize-y"
-                                      />
-                                      <div className="flex items-center gap-1.5">
-                                        <button
-                                          type="button"
-                                          onClick={() => handleSaveModalAnalisis(activeOutlet, item.category, editingModalAnalisis.text)}
-                                          disabled={Boolean(modalAnalisisSaving[item.category])}
-                                          className="px-2 py-0.5 bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-bold rounded flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer"
-                                        >
-                                          <Check className="w-2.5 h-2.5" />
-                                          {modalAnalisisSaving[item.category] ? 'Menyimpan...' : 'Simpan'}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setEditingModalAnalisis(null)}
-                                          disabled={Boolean(modalAnalisisSaving[item.category])}
-                                          className="px-2 py-0.5 bg-slate-200 hover:bg-slate-300 text-slate-700 text-[10px] font-bold rounded transition-colors cursor-pointer"
-                                        >
-                                          Batal
-                                        </button>
-                                      </div>
-                                    </div>
-                                  ) : (
-                                    <div className="flex items-start justify-between gap-2">
-                                      <span
-                                        onClick={() => setEditingModalAnalisis({ category: item.category, text: item.analisis || '' })}
-                                        className={`whitespace-pre-wrap break-words flex-1 min-w-0 rounded px-1 -mx-1 transition-colors cursor-pointer hover:bg-slate-100 ${
-                                          item.analisis ? 'text-slate-700' : 'text-slate-400 italic'
-                                        }`}
-                                        title="Klik untuk edit analisis"
-                                      >
-                                        {item.analisis || '(Kosong)'}
-                                      </span>
-                                      <div className="flex items-center gap-1 shrink-0">
-                                        <button
-                                          type="button"
-                                          onClick={() => setEditingModalAnalisis({ category: item.category, text: item.analisis || '' })}
-                                          className="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors cursor-pointer"
-                                          title="Edit analisis"
-                                        >
-                                          <Pencil className="w-3 h-3" />
-                                        </button>
-                                        {item.analisis && (
-                                          <button
-                                            type="button"
-                                            onClick={() => handleSaveModalAnalisis(activeOutlet, item.category, '')}
-                                            disabled={Boolean(modalAnalisisSaving[item.category])}
-                                            className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors disabled:opacity-50 cursor-pointer"
-                                            title="Hapus analisis"
-                                          >
-                                            <Trash2 className="w-3 h-3" />
-                                          </button>
-                                        )}
-                                      </div>
-                                    </div>
-                                  )}
-                                  {modalAutoDb2Msg[item.category] && modalAutoDb2Msg[item.category] !== 'ok' && (
-                                    <div className="text-[10px] text-amber-700 font-semibold mt-0.5">
-                                      {modalAutoDb2Msg[item.category]}
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-
-                              <div className="pt-1">
-                                <label className="text-slate-500 font-semibold block mb-1">komentar :</label>
-                                <textarea
-                                  rows={2}
-                                  value={item.komentar}
-                                  onChange={(e) => handleModalKomentarChange(item.category, e.target.value)}
-                                  onBlur={() => flushModalPendingKomentar(item.category)}
-                                  placeholder={`Ketik komentar ${item.category} untuk Copy WA...`}
-                                  className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-blue-500 resize-y"
-                                />
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                    <StatusAnalisaCardList
+                      items={drilldownAnalisaItems}
+                      outletWaPic={currentWaPic}
+                      getUtilWaPic={(cat) => notes[`${activeOutlet}_${cat}_WA_PIC`] || ''}
+                      extraPics={EXTRA_PICS}
+                      spvNames={spvDropdownNames}
+                      onUtilWaPicChange={(cat, val) => handleChangeUtilWaPicInAnalisa(activeOutlet, cat, val)}
+                      saveStatusMap={modalKomentarStatus}
+                      autoDb2LoadingMap={modalAutoDb2Loading}
+                      autoDb2MsgMap={modalAutoDb2Msg}
+                      onAutoDb2={(cat) => handleModalAutoDb2(activeOutlet, cat)}
+                      editingAnalisis={editingModalAnalisis}
+                      setEditingAnalisis={setEditingModalAnalisis}
+                      analisisSavingMap={modalAnalisisSaving}
+                      onSaveAnalisis={(cat, text) => handleSaveModalAnalisis(activeOutlet, cat, text)}
+                      getKomentarValue={(item) => item.komentar}
+                      onKomentarChange={handleModalKomentarChange}
+                      onKomentarBlur={flushModalPendingKomentar}
+                      activeRawCategory={drilldownTarget.category}
+                      onSelectRawCategory={(cat) => handleAnomalyClick(activeOutlet, cat, drilldownTarget.spvName)}
+                      gridClassName="grid grid-cols-1 md:grid-cols-2 gap-3"
+                    />
                   </div>
                 )}
               </div>

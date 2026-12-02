@@ -1,12 +1,14 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { ExternalLink, Download, X, List, TrendingUp, Search, BarChart2 } from 'lucide-react';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
-import { formatUIDate } from '@/utils/dateFormatter';
+import { formatUIDate, shiftMonth, getCurrentYearMonth } from '@/utils/dateFormatter';
+
+const DASHBOARD_CATEGORIES = ['Listrik', 'PAM', 'Gas', 'FCU (WATER CHILLER)', 'Telp', 'Internet'];
 
 export default function Dashboard() {
   const router = useRouter();
@@ -34,28 +36,65 @@ export default function Dashboard() {
 
   // Set default current and previous month on mount
   useEffect(() => {
-    const savedTarget = localStorage.getItem('preferred_target_month');
-    const savedCompare = localStorage.getItem('preferred_compare_month');
-    
-    if (savedTarget) {
-      setTargetMonth(savedTarget);
-      if (savedCompare) setCompareMonth(savedCompare);
-    } else {
-      const now = new Date();
-      const currentMonthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-      const prevDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-      const prevMonthStr = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
+    const timer = setTimeout(() => {
+      const savedTarget = localStorage.getItem('preferred_target_month');
+      const savedCompare = localStorage.getItem('preferred_compare_month');
       
-      setTargetMonth(currentMonthStr);
-      setCompareMonth(prevMonthStr);
-    }
+      if (savedTarget) {
+        setTargetMonth(savedTarget);
+        if (savedCompare) setCompareMonth(savedCompare);
+      } else {
+        const currentMonthStr = getCurrentYearMonth();
+        const prevMonthStr = shiftMonth(currentMonthStr, -1);
+        
+        setTargetMonth(currentMonthStr);
+        setCompareMonth(prevMonthStr);
+      }
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
-  useEffect(() => {
-    fetchData();
-  }, [targetMonth, compareMonth]);
+  const allCategories = DASHBOARD_CATEGORIES;
+  const categories = filterCategory ? [filterCategory] : allCategories;
 
-  const fetchData = async () => {
+  const processData = useCallback((targetData, compareDataList, orderMap = {}, statusMap = {}, currentNotesMap = {}) => {
+    const rawOutlets = [...new Set([...targetData.map(d => d.outlet_code), ...compareDataList.map(d => d.outlet_code)])];
+    
+    // Sort outlets based on order_index
+    const outlets = rawOutlets.sort((a, b) => {
+      const orderA = orderMap[a] ?? 9999;
+      const orderB = orderMap[b] ?? 9999;
+      if (orderA !== orderB) return orderA - orderB;
+      return a.localeCompare(b);
+    });
+    
+    const activeCategories = filterCategory ? [filterCategory] : DASHBOARD_CATEGORIES;
+    const processed = outlets.map(outlet => {
+      const row = { Outlet: outlet, yang_masuk: statusMap[outlet] !== false };
+      activeCategories.forEach(cat => {
+        let tAmt = targetData.filter(d => d.outlet_code === outlet && d.category === cat).reduce((sum, d) => sum + d.debit_amount - d.credit_amount, 0);
+        let cAmt = compareDataList.filter(d => d.outlet_code === outlet && d.category === cat).reduce((sum, d) => sum + d.debit_amount - d.credit_amount, 0);
+          
+        const noteInfo = currentNotesMap[`${outlet}-${cat}`] || {};
+        if (noteInfo.manual_amount !== undefined && noteInfo.manual_amount !== null) {
+          tAmt = Number(noteInfo.manual_amount);
+        }
+        if (noteInfo.prev_manual_amount !== undefined && noteInfo.prev_manual_amount !== null) {
+          cAmt = Number(noteInfo.prev_manual_amount);
+        }
+
+        row[cat] = tAmt;
+        if (compareMonth) {
+          row[`${cat}_prev`] = cAmt;
+          row[`${cat}_diff`] = tAmt - cAmt;
+        }
+      });
+      return row;
+    });
+    setData(processed);
+  }, [compareMonth, filterCategory]);
+
+  const fetchData = useCallback(async () => {
     if (!targetMonth) return;
     setLoading(true);
     try {
@@ -135,46 +174,15 @@ export default function Dashboard() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [targetMonth, compareMonth, processData]);
 
-  const allCategories = ['Listrik', 'PAM', 'Gas', 'FCU (WATER CHILLER)', 'Telp', 'Internet'];
-  const categories = filterCategory ? [filterCategory] : allCategories;
-
-  const processData = (targetData, compareDataList, orderMap = {}, statusMap = {}, currentNotesMap = {}) => {
-    const rawOutlets = [...new Set([...targetData.map(d => d.outlet_code), ...compareDataList.map(d => d.outlet_code)])];
-    
-    // Sort outlets based on order_index
-    const outlets = rawOutlets.sort((a, b) => {
-      const orderA = orderMap[a] ?? 9999;
-      const orderB = orderMap[b] ?? 9999;
-      if (orderA !== orderB) return orderA - orderB;
-      return a.localeCompare(b);
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) fetchData();
     });
-    
-    const processed = outlets.map(outlet => {
-      const row = { Outlet: outlet, yang_masuk: statusMap[outlet] !== false };
-      categories.forEach(cat => {
-        let tAmt = targetData.filter(d => d.outlet_code === outlet && d.category === cat).reduce((sum, d) => sum + d.debit_amount - d.credit_amount, 0);
-        let cAmt = compareDataList.filter(d => d.outlet_code === outlet && d.category === cat).reduce((sum, d) => sum + d.debit_amount - d.credit_amount, 0);
-          
-        const noteInfo = currentNotesMap[`${outlet}-${cat}`] || {};
-        if (noteInfo.manual_amount !== undefined && noteInfo.manual_amount !== null) {
-          tAmt = Number(noteInfo.manual_amount);
-        }
-        if (noteInfo.prev_manual_amount !== undefined && noteInfo.prev_manual_amount !== null) {
-          cAmt = Number(noteInfo.prev_manual_amount);
-        }
-
-        row[cat] = tAmt;
-        if (compareMonth) {
-          row[`${cat}_prev`] = cAmt;
-          row[`${cat}_diff`] = tAmt - cAmt;
-        }
-      });
-      return row;
-    });
-    setData(processed);
-  };
+    return () => { cancelled = true; };
+  }, [fetchData]);
 
   const isAlert = (diff, prevAmt) => {
     if (diff > 1000000) return true;

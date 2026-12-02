@@ -93,7 +93,7 @@ const MultiSelectDropdown = ({ title, options, selected, setSelected, search, se
                 placeholder="Cari..." 
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="w-full pl-7 pr-3 py-1.5 text-xs rounded border border-slate-200 focus:outline-none focus:border-blue-400"
+                className="w-full pl-7 pr-3 py-1.5 text-xs rounded border border-slate-200 focus:outline-none focus:border-blue-400 text-blue-700 placeholder:text-slate-400"
               />
             </div>
           </div>

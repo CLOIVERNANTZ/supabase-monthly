@@ -168,7 +168,7 @@ export default function StatusAnalisaCardList({
                           }
                         }}
                         placeholder={`Ketik analisis ${item.category}...`}
-                        className="w-full px-2 py-1 text-xs bg-white border border-blue-400 rounded-md focus:outline-none focus:ring-1 focus:ring-blue-500 resize-y"
+                        className="w-full px-2 py-1 text-xs bg-white border border-blue-400 rounded-md focus:outline-none focus:ring-1 focus:ring-blue-500 resize-y text-blue-700 font-medium placeholder:text-slate-400"
                       />
                       <div className="flex items-center gap-1.5">
                         <button
@@ -195,7 +195,7 @@ export default function StatusAnalisaCardList({
                       <span
                         onClick={() => setEditingAnalisis({ category: item.category, text: item.analisis || '' })}
                         className={`whitespace-pre-wrap break-words flex-1 min-w-0 rounded px-1 -mx-1 transition-colors cursor-pointer hover:bg-slate-100 ${
-                          item.analisis ? 'text-slate-700' : 'text-slate-400 italic'
+                          item.analisis ? 'text-blue-700 font-medium' : 'text-slate-400 italic'
                         }`}
                         title="Klik untuk edit analisis"
                       >
@@ -240,7 +240,7 @@ export default function StatusAnalisaCardList({
                   onChange={(e) => onKomentarChange(item.category, e.target.value)}
                   onBlur={() => onKomentarBlur(item.category)}
                   placeholder={`Ketik komentar ${item.category} untuk Copy WA...`}
-                  className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-blue-500 resize-y"
+                  className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-blue-500 resize-y text-blue-700 font-medium placeholder:text-slate-400"
                 />
               </div>
             </div>

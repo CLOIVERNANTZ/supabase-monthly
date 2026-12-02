@@ -903,7 +903,16 @@ export default function AnalisaPage() {
       return list;
     }
 
-    // Group by Outlet / List Baris: per baris sesuai urutan outlet di analisa
+    if (analisaView === 'group') {
+      // Group by Outlet: Prev / Next per outlet (1 item per outlet)
+      return groupedAnomalies.map(group => ({
+        outlet: group.outlet,
+        category: group.items[0]?.category || 'Listrik',
+        spv: null,
+      }));
+    }
+
+    // List Baris / lainnya: per baris anomali
     const list = [];
     groupedAnomalies.forEach(group => {
       group.items.forEach(a => {
@@ -919,10 +928,13 @@ export default function AnalisaPage() {
 
   const currentDrillIndex = useMemo(() => {
     if (!drilldownTarget.outlet || !drilldownTarget.category) return -1;
+    if (analisaView === 'group') {
+      return drilldownNavList.findIndex(x => x.outlet === drilldownTarget.outlet);
+    }
     return drilldownNavList.findIndex(
       x => x.outlet === drilldownTarget.outlet && x.category === drilldownTarget.category
     );
-  }, [drilldownNavList, drilldownTarget]);
+  }, [analisaView, drilldownNavList, drilldownTarget]);
 
   const handleDrillPrev = () => {
     if (currentDrillIndex > 0) {
@@ -1434,7 +1446,7 @@ export default function AnalisaPage() {
                 value={tarifSearch}
                 onChange={(e) => setTarifSearch(e.target.value)}
                 placeholder="Cari outlet / utilitas (UEL, UWT, UGS)..."
-                className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-blue-500 w-64"
+                className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-blue-500 w-64 text-blue-700 font-medium placeholder:text-slate-400"
               />
               <div className="bg-slate-100 p-1 rounded-lg flex text-xs font-bold">
                 <button
@@ -1538,7 +1550,7 @@ export default function AnalisaPage() {
                         onChange={(e) => handleTarifNoteChange(row, e.target.value)}
                         onBlur={() => flushTarifPendingNote(row.key)}
                         placeholder={`Catatan tarif ${row.outlet} (${row.utility})...`}
-                        className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-blue-500"
+                        className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-blue-500 text-blue-700 font-medium placeholder:text-slate-400"
                       />
                       {saveStat === 'saving' && <span className="text-[10px] text-amber-600 font-semibold shrink-0">Menyimpan...</span>}
                       {saveStat === 'saved' && <span className="text-[10px] text-emerald-600 font-semibold shrink-0">Tersimpan ✓</span>}
@@ -1734,7 +1746,7 @@ export default function AnalisaPage() {
                 <label className="text-[10px] font-bold text-slate-400 uppercase mb-1 block">Catatan Analisis</label>
                 {editingNote?.outlet === group.outlet && editingNote?.category === 'SUMMARY' ? (
                   <div className="flex gap-2 h-24">
-                    <textarea autoFocus value={editingNote.text} onChange={e => setEditingNote({...editingNote, text: e.target.value})} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); saveNote(); } }} placeholder="Ketik alasan anomali outlet ini..." className="flex-1 px-3 py-2 text-sm border border-blue-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-100 resize-none"></textarea>
+                    <textarea autoFocus value={editingNote.text} onChange={e => setEditingNote({...editingNote, text: e.target.value})} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); saveNote(); } }} placeholder="Ketik alasan anomali outlet ini..." className="flex-1 px-3 py-2 text-sm border border-blue-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-100 resize-none text-blue-700 placeholder:text-slate-400"></textarea>
                     <div className="flex flex-col gap-1">
                       <button onClick={saveNote} disabled={savingNote} className="px-3 py-2 bg-blue-600 text-white rounded font-medium text-sm hover:bg-blue-700 h-10"><Check className="w-4 h-4"/></button>
                       <button onClick={() => setEditingNote(null)} className="px-3 py-2 bg-slate-100 text-slate-600 rounded font-medium text-sm hover:bg-slate-200 h-10"><X className="w-4 h-4"/></button>
@@ -1788,7 +1800,7 @@ export default function AnalisaPage() {
                     <div className={`mt-2 pt-2 border-t group ${item.diff > 0 ? 'border-red-100/50' : 'border-emerald-100/50'}`}>
                        {editingNote?.outlet === item.outlet && editingNote?.category === item.category ? (
                         <div className="flex gap-2">
-                          <input type="text" autoFocus value={editingNote.text} onChange={e => setEditingNote({...editingNote, text: e.target.value})} onKeyDown={e => { if(e.key === 'Enter') saveNote() }} disabled={generatingNote} placeholder="Catatan..." className="flex-1 px-2 py-1 text-xs border border-blue-300 rounded focus:outline-none" />
+                          <input type="text" autoFocus value={editingNote.text} onChange={e => setEditingNote({...editingNote, text: e.target.value})} onKeyDown={e => { if(e.key === 'Enter') saveNote() }} disabled={generatingNote} placeholder="Catatan..." className="flex-1 px-2 py-1 text-xs border border-blue-300 rounded focus:outline-none text-blue-700 placeholder:text-slate-400" />
                             <button onClick={() => handleGenerateAutoNote(item.outlet, item.category)} disabled={generatingNote} title="Auto-generate dari DB2" className="px-2 bg-purple-100 text-purple-700 hover:bg-purple-200 rounded transition-colors"><Wand2 className="w-3 h-3"/></button>
                           <button onClick={saveNote} disabled={savingNote} className="px-2 bg-blue-600 text-white rounded"><Check className="w-3 h-3"/></button>
                           <button onClick={() => setEditingNote(null)} className="px-2 bg-slate-200 text-slate-600 rounded"><X className="w-3 h-3"/></button>
@@ -1924,7 +1936,7 @@ export default function AnalisaPage() {
                                       </div>
                                       {editingNote?.outlet === item.outlet && editingNote?.category === a.category ? (
                                         <div className="flex gap-1.5">
-                                          <input type="text" autoFocus value={editingNote.text} onChange={e => setEditingNote({...editingNote, text: e.target.value})} onKeyDown={e => { if(e.key === 'Enter') saveNote() }} disabled={generatingNote} placeholder="Catatan..." className="flex-1 px-2 py-1 text-xs border border-blue-300 rounded focus:outline-none" />
+                                          <input type="text" autoFocus value={editingNote.text} onChange={e => setEditingNote({...editingNote, text: e.target.value})} onKeyDown={e => { if(e.key === 'Enter') saveNote() }} disabled={generatingNote} placeholder="Catatan..." className="flex-1 px-2 py-1 text-xs border border-blue-300 rounded focus:outline-none text-blue-700 placeholder:text-slate-400" />
                                           <button onClick={() => handleGenerateAutoNote(item.outlet, a.category)} disabled={generatingNote} title="Auto-generate dari DB2" className="px-1.5 bg-purple-100 text-purple-700 hover:bg-purple-200 rounded transition-colors"><Wand2 className="w-3 h-3"/></button>
                                           <button onClick={saveNote} disabled={savingNote} className="px-1.5 bg-blue-600 text-white rounded"><Check className="w-3 h-3"/></button>
                                           <button onClick={() => setEditingNote(null)} className="px-1.5 bg-slate-200 text-slate-600 rounded"><X className="w-3 h-3"/></button>
@@ -1947,7 +1959,7 @@ export default function AnalisaPage() {
                               <div className="flex items-center justify-between pt-1 border-t border-slate-200">
                                 {editingNote?.outlet === item.outlet && editingNote?.category === 'SUMMARY' ? (
                                   <div className="flex gap-2 flex-1">
-                                    <input type="text" autoFocus value={editingNote.text} onChange={e => setEditingNote({...editingNote, text: e.target.value})} onKeyDown={e => { if(e.key === 'Enter') saveNote() }} placeholder="Catatan ringkasan outlet..." className="flex-1 px-2 py-1 text-xs border border-blue-300 rounded focus:outline-none" />
+                                    <input type="text" autoFocus value={editingNote.text} onChange={e => setEditingNote({...editingNote, text: e.target.value})} onKeyDown={e => { if(e.key === 'Enter') saveNote() }} placeholder="Catatan ringkasan outlet..." className="flex-1 px-2 py-1 text-xs border border-blue-300 rounded focus:outline-none text-blue-700 placeholder:text-slate-400" />
                                     <button onClick={saveNote} disabled={savingNote} className="px-2 bg-blue-600 text-white rounded text-xs"><Check className="w-3 h-3"/></button>
                                     <button onClick={() => setEditingNote(null)} className="px-2 bg-slate-200 text-slate-600 rounded text-xs"><X className="w-3 h-3"/></button>
                                   </div>
@@ -1990,7 +2002,7 @@ export default function AnalisaPage() {
                             <div className="px-3 pb-2 pt-1 bg-white min-w-[140px]">
                               {editingNote?.outlet === item.outlet && editingNote?.category === 'SUMMARY' ? (
                                 <div className="flex gap-1.5">
-                                  <input type="text" autoFocus value={editingNote.text} onChange={e => setEditingNote({...editingNote, text: e.target.value})} onKeyDown={e => { if(e.key === 'Enter') saveNote() }} placeholder="Catatan..." className="flex-1 px-2 py-1 text-xs border border-blue-300 rounded focus:outline-none" />
+                                  <input type="text" autoFocus value={editingNote.text} onChange={e => setEditingNote({...editingNote, text: e.target.value})} onKeyDown={e => { if(e.key === 'Enter') saveNote() }} placeholder="Catatan..." className="flex-1 px-2 py-1 text-xs border border-blue-300 rounded focus:outline-none text-blue-700 placeholder:text-slate-400" />
                                   <button onClick={saveNote} disabled={savingNote} className="px-1.5 bg-blue-600 text-white rounded"><Check className="w-3 h-3"/></button>
                                   <button onClick={() => setEditingNote(null)} className="px-1.5 bg-slate-200 text-slate-600 rounded"><X className="w-3 h-3"/></button>
                                 </div>
